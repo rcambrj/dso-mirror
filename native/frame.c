@@ -4,8 +4,10 @@ typedef unsigned short u16;
 typedef unsigned int u32;
 enum { pixels = 800 * 480, run_bytes = pixels * 4, slots = 8192 };
 
-static u8 runs[run_bytes], packed[run_bytes * 9 / 8 + 64];
+static u32 runs[pixels];
+static u8 packed[run_bytes * 9 / 8 + 64];
 static u32 head[slots], crc_table[256];
+static u16 codes[288];
 static unsigned out, bits, nbits;
 
 #ifdef __arm__
@@ -55,19 +57,29 @@ static void put(unsigned v, unsigned n)
     }
 }
 
-static void code(unsigned v, unsigned n)
+static unsigned reverse(unsigned v, unsigned n)
 {
     unsigned rev = 0;
     for (unsigned i = 0; i < n; i++, v >>= 1) rev = (rev << 1) | (v & 1);
-    put(rev, n);
+    return rev;
+}
+
+static void init_codes(void)
+{
+    for (unsigned s = 0; s < 288; s++) {
+        unsigned v, n;
+        if (s < 144) { v = s + 48; n = 8; }
+        else if (s < 256) { v = s + 256; n = 9; }
+        else if (s < 280) { v = s - 256; n = 7; }
+        else { v = s - 88; n = 8; }
+        codes[s] = reverse(v, n) | (n << 9);
+    }
 }
 
 static void symbol(unsigned s)
 {
-    if (s < 144) code(s + 48, 8);
-    else if (s < 256) code(s + 256, 9);
-    else if (s < 280) code(s - 256, 7);
-    else code(s - 88, 8);
+    unsigned c = codes[s];
+    put(c & 511, c >> 9);
 }
 
 static void match(unsigned len, unsigned dist)
@@ -82,7 +94,7 @@ static void match(unsigned len, unsigned dist)
         base += step;
         if ((++d & 1) == 0 && d >= 4) step <<= 1;
     }
-    code(d, 5);
+    put(reverse(d, 5), 5);
     if (d >= 4) put(dist - base, (d >> 1) - 1);
 }
 
@@ -93,21 +105,24 @@ static void word(u32 v)
 
 static void gzip_runs(unsigned n)
 {
-    /* A single fixed block. Index the previous position of an aligned run. */
+    /* A single fixed block. Match whole runs; deflate lengths are in bytes. */
     static const u8 hdr[10] = {31,139,8,0,0,0,0,0,4,3};
+    init_codes();
     for (unsigned i = 0; i < sizeof hdr; i++) packed[out++] = hdr[i];
     put(3, 3);
     for (unsigned i = 0; i < n;) {
-        u32 v = runs[i] | (u32)runs[i+1] << 8 | (u32)runs[i+2] << 16 | (u32)runs[i+3] << 24;
+        u32 v = runs[i];
         unsigned h = (v * 2654435761u) >> 19;
         unsigned prev = head[h] - 1;
         head[h] = i + 1;
-        unsigned len = 0, limit = n - i < 256 ? n - i : 256;
-        if (prev < i && i - prev <= 32768)
+        unsigned len = 0, limit = n - i < 64 ? n - i : 64;
+        if (prev < i && i - prev <= 8192)
             while (len < limit && runs[prev + len] == runs[i + len]) len++;
-        len &= ~3u;
-        if (len >= 4) { match(len, i - prev); i += len; }
-        else for (unsigned j = 0; j < 4; j++) symbol(runs[i++]);
+        if (len) { match(len * 4, (i - prev) * 4); i += len; }
+        else {
+            for (unsigned j = 0; j < 32; j += 8) symbol((v >> j) & 255);
+            i++;
+        }
     }
     symbol(256);
     if (nbits) put(0, 8 - nbits);
@@ -117,9 +132,12 @@ static void gzip_runs(unsigned n)
         crc_table[i] = c;
     }
     u32 crc = ~0u;
-    for (unsigned i = 0; i < n; i++) crc = (crc >> 8) ^ crc_table[(crc ^ runs[i]) & 255];
+    for (unsigned i = 0; i < n; i++) {
+        u32 v = runs[i];
+        for (unsigned j = 0; j < 4; j++, v >>= 8) crc = (crc >> 8) ^ crc_table[(crc ^ v) & 255];
+    }
     word(~crc);
-    word(n);
+    word(n * 4);
 }
 
 int frame_main(int argc, char **argv)
@@ -131,8 +149,7 @@ int frame_main(int argc, char **argv)
     for (unsigned i = 0; i < pixels;) {
         unsigned color = fb[i++], count = 1;
         while (i < pixels && count < 65535 && fb[i] == color) { i++; count++; }
-        runs[n++] = count; runs[n++] = count >> 8;
-        runs[n++] = color; runs[n++] = color >> 8;
+        runs[n++] = count | (color << 16);
     }
     gzip_runs(n);
     for (unsigned i = 0; i < out;) {

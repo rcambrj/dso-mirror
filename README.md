@@ -38,6 +38,8 @@ Use `-stats` for startup times, stream FPS, serial bytes and mean per-frame timi
 
 An eight-frame DSO2D15 web benchmark with a live trace measured **1.41 fps** and **617 ms** mean request-to-reply with the native encoder, versus **0.86 fps** and **1,111 ms** with the former shell encoder. Publishing each PNG took about **6 ms**. The browser polls 100 ms after each completed request; browser polling, decode, and paint aren't included in CLI stats.
 
+Matching whole RGB565 runs and precomputing the fixed-Huffman codes reduced mean request-to-reply from **600 to 575 ms** in a pair of 12-frame DSO2D15 file captures. Stream throughput rose from **1.51 to 1.57 fps**, and upload stayed near **3.31 s**. The live trace varied between runs; synthetic round-trip tests still reconstruct the original pixels exactly.
+
 ## How it works
 
 The host uploads the streamer and `frame-arm` for each session. It probes for `base64 -d` and `uudecode -o -` for compact uploads, with octal escapes as a fallback. The helper maps `/dev/fb0` and encodes each requested frame as lossless RGB565 runs compressed with fixed-Huffman gzip, inspired by [dsomod's live-screen compression](https://raw.githubusercontent.com/smhgzll/hantek_dso2000_custom_firmware/main/workspace/custom_fw/src/dsomod/web.c). The streamer checks for an 800 × 480 little-endian RGB565 display with 1600-byte rows and no panning. It sends compressed frames over the USB console using base64 text encoding. A shell watchdog bounds each transfer, and the temporary helper and pipe are removed when the streamer exits.
