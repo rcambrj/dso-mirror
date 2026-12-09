@@ -57,7 +57,7 @@ func receive(r io.Reader, tag string, limit int, onReady func(), save func(int, 
 					return n, fmt.Errorf("frame %d: %w", n+1, err)
 				}
 				if err := save(n+1, raw); err != nil {
-					return n, fmt.Errorf("save frame %d: %w", n+1, err)
+					return n, fmt.Errorf("output frame %d: %w", n+1, err)
 				}
 				n++
 				payload = nil
@@ -141,6 +141,23 @@ func decodeFrame(payload []byte) ([]byte, error) {
 }
 
 func savePNG(dir string, n int, raw []byte, swap bool) error {
+	f, err := os.CreateTemp(dir, ".frame-*.tmp")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	err = writePNG(f, raw, swap)
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), filepath.Join(dir, fmt.Sprintf("frame-%05d.png", n)))
+}
+
+func writePNG(w io.Writer, raw []byte, swap bool) error {
 	img := image.NewRGBA(image.Rect(0, 0, width, height))
 	for i := 0; i < width*height; i++ {
 		p := binary.LittleEndian.Uint16(raw[i*2:])
@@ -153,19 +170,6 @@ func savePNG(dir string, n int, raw []byte, swap bool) error {
 		img.Pix[i*4+2] = b<<3 | b>>2
 		img.Pix[i*4+3] = 255
 	}
-	f, err := os.CreateTemp(dir, ".frame-*.tmp")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(f.Name())
 	enc := png.Encoder{CompressionLevel: png.BestSpeed}
-	err = enc.Encode(f, img)
-	closeErr := f.Close()
-	if err != nil {
-		return err
-	}
-	if closeErr != nil {
-		return closeErr
-	}
-	return os.Rename(f.Name(), filepath.Join(dir, fmt.Sprintf("frame-%05d.png", n)))
+	return enc.Encode(w, img)
 }

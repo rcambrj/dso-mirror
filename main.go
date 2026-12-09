@@ -54,6 +54,8 @@ func run(ctx context.Context, args []string) error {
 	frames := fs.Int("frames", 10, "maximum number of frames (1–10000)")
 	seconds := fs.Int("seconds", 30, "scope capture time limit in seconds (1–600)")
 	out := fs.String("out", "captures", "parent directory for a new capture run")
+	web := fs.Bool("web", false, "show the latest frame in a browser instead of saving PNGs")
+	listen := fs.String("listen", "127.0.0.1:8080", "HTTP listen address for -web")
 	swap := fs.Bool("swap-rb", true, "swap framebuffer red and blue to match the panel")
 	login := fs.Bool("login", true, "log in automatically if the scope requests a username")
 	username := fs.String("username", "root", "username for the passwordless scope console")
@@ -86,9 +88,31 @@ func run(ctx context.Context, args []string) error {
 		}
 	}
 
-	port, err := serial.Open(*portName, &serial.Mode{BaudRate: 115200})
+	if *web {
+		if *listen == "" {
+			return errors.New("-listen must be a host:port address")
+		}
+		return serveViewer(ctx, *listen, *swap, func(ctx context.Context, publish func(int, []byte) error) error {
+			return capture(ctx, *portName, user, *frames, *seconds, publish)
+		})
+	}
+	if err := os.MkdirAll(*out, 0755); err != nil {
+		return err
+	}
+	dir, err := os.MkdirTemp(*out, "run-")
 	if err != nil {
-		return fmt.Errorf("open %s: %w", *portName, err)
+		return err
+	}
+	fmt.Printf("Saving frames under %s\n", dir)
+	return capture(ctx, *portName, user, *frames, *seconds, func(i int, raw []byte) error {
+		return savePNG(dir, i, raw, *swap)
+	})
+}
+
+func capture(ctx context.Context, portName, user string, frames, seconds int, publish func(int, []byte) error) error {
+	port, err := serial.Open(portName, &serial.Mode{BaudRate: 115200})
+	if err != nil {
+		return fmt.Errorf("open %s: %w", portName, err)
 	}
 	defer port.Close()
 	if err := port.SetReadTimeout(250 * time.Millisecond); err != nil {
@@ -100,20 +124,12 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 
-	if err := os.MkdirAll(*out, 0755); err != nil {
-		return err
-	}
-	dir, err := os.MkdirTemp(*out, "run-")
-	if err != nil {
-		return err
-	}
-	fmt.Printf("Saving frames under %s\n", dir)
 	tag := "DSO-" + rand.Text()
 	start := time.Now()
 	if err := uploadScopeScript(ctx, port, source, reader, tag); err != nil {
 		return err
 	}
-	cmd := scopeCommand(tag, *frames, *seconds, "/dev/fb0", "/sys/class/graphics/fb0", "/proc/uptime")
+	cmd := scopeCommand(tag, frames, seconds, "/dev/fb0", "/sys/class/graphics/fb0", "/proc/uptime")
 	if err := writeConsole(port, cmd); err != nil {
 		return err
 	}
@@ -122,14 +138,12 @@ func run(ctx context.Context, args []string) error {
 	cancelStream := func() {}
 	defer func() { cancelStream() }()
 	source.ctx = startup
-	n, err := receive(reader, tag, *frames, func() {
-		source.ctx, cancelStream = context.WithTimeout(ctx, time.Duration(*seconds+2)*time.Second)
+	n, err := receive(reader, tag, frames, func() {
+		source.ctx, cancelStream = context.WithTimeout(ctx, time.Duration(seconds+2)*time.Second)
 		cancelStartup()
-	}, func(i int, raw []byte) error {
-		return savePNG(dir, i, raw, *swap)
-	})
+	}, publish)
 	elapsed := time.Since(start)
-	fmt.Printf("Saved %d frame(s) in %.2fs (%.2f frames/s)\n", n, elapsed.Seconds(), float64(n)/elapsed.Seconds())
+	fmt.Printf("Captured %d frame(s) in %.2fs (%.2f frames/s)\n", n, elapsed.Seconds(), float64(n)/elapsed.Seconds())
 	return err
 }
 

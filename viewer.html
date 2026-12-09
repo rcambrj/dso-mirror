@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hantek DSO2000 live screen</title>
+<style>
+  body { margin: 1rem auto; padding: 0 1rem; max-width: 800px; color: #eee; background: #17191c; font: 1rem system-ui; }
+  img { display: block; width: 100%; height: auto; background: black; }
+  img[hidden] { display: none; }
+</style>
+<h1>Hantek DSO2000 live screen</h1>
+<p id="status" role="status">Waiting for the first frame…</p>
+<img id="screen" width="800" height="480" alt="Oscilloscope display" hidden>
+<noscript>Enable JavaScript to view live frames, or open <a href="frame.png">the latest image</a>.</noscript>
+<script>
+  const screenImage = document.querySelector('#screen');
+  const statusText = document.querySelector('#status');
+  let etag, imageURL;
+
+  async function poll() {
+    try {
+      const headers = etag ? { 'If-None-Match': etag } : {};
+      const response = await fetch('frame.png', { cache: 'no-store', headers });
+      if (response.status === 200) {
+        const next = URL.createObjectURL(await response.blob());
+        screenImage.src = next;
+        screenImage.hidden = false;
+        if (imageURL) URL.revokeObjectURL(imageURL);
+        imageURL = next;
+        etag = response.headers.get('ETag');
+      } else if (response.status !== 204 && response.status !== 304) {
+        throw new Error('Frame request failed');
+      }
+      const state = response.headers.get('X-Capture-State');
+      const seq = response.headers.get('X-Frame-Number');
+      if (state === 'complete' || state === 'failed') {
+        const message = state === 'complete' ? 'Capture complete' : 'Capture stopped with an error';
+        statusText.textContent = seq ? `${message} · Frame ${seq}` : message;
+        return;
+      }
+      statusText.textContent = seq ? `Live · Frame ${seq}` : 'Waiting for the first frame…';
+    } catch (error) {
+      statusText.textContent = 'Viewer disconnected. Check the CLI output. Retrying…';
+    }
+    setTimeout(poll, 250);
+  }
+  poll();
+</script>
+</html>
