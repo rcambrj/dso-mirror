@@ -25,12 +25,17 @@ func (w shellInput) Write(p []byte) (int, error) {
 }
 
 func TestScopeCommandToPNG(t *testing.T) {
-	t.Run("complete", func(t *testing.T) { testScopeCommand(t, false) })
-	t.Run("receiver_stops", func(t *testing.T) { testScopeCommand(t, true) })
+	t.Run("frame_limit", func(t *testing.T) { testScopeCommand(t, 4, 0, 4, false) })
+	t.Run("time_limit", func(t *testing.T) { testScopeCommand(t, 0, 3, 2, false) })
+	t.Run("unlimited_until_receiver_stops", func(t *testing.T) { testScopeCommand(t, 0, 0, 12, true) })
 }
 
-func testScopeCommand(t *testing.T, stopRequesting bool) {
-	for _, app := range []string{"sh", "dd", "gzip", "mktemp", "mkfifo", "sleep"} {
+func testScopeCommand(t *testing.T, limit, seconds, wantFrames int, stopRequesting bool) {
+	apps := []string{"sh", "dd", "gzip", "mktemp", "mkfifo", "sleep"}
+	if !stopRequesting {
+		apps = append(apps, "cmp")
+	}
+	for _, app := range apps {
 		if _, err := exec.LookPath(app); err != nil {
 			t.Skipf("%s is needed for the shell integration test; use nix develop", app)
 		}
@@ -54,12 +59,12 @@ func testScopeCommand(t *testing.T, stopRequesting bool) {
 	binary.LittleEndian.PutUint16(raw[:2], 0x07ff)
 	fb := write("scope's fake framebuffer", raw)
 	tag := "DSO-TEST"
-	limit := 2
+	wantReused := wantFrames / 2
 	if stopRequesting {
-		limit++
+		wantReused = 0
 	}
-	cmd := scopeCommand(tag, limit, 3, 1, fb, dir, clock)
-	for _, chunk := range scriptChunks(tag) {
+	cmd := scopeCommand(tag, limit, seconds, 1, 1, stopRequesting, fb, dir, clock)
+	for _, chunk := range scriptChunks("DSO-XXXXXXXXXXXXXXXX") {
 		if strings.ContainsAny(chunk.command, "\r\n") || len(chunk.command) >= 1024 {
 			t.Fatal("scope command lines must fit the BusyBox line editor")
 		}
@@ -90,11 +95,12 @@ func testScopeCommand(t *testing.T, stopRequesting bool) {
 	if err := writeConsole(shellInput{in}, cmd); err != nil {
 		t.Fatal(err)
 	}
-	wire := io.MultiReader(strings.NewReader(cmd+"\r\n"), reader)
+	var transcript bytes.Buffer
+	wire := io.TeeReader(io.MultiReader(strings.NewReader(cmd+"\r\n"), reader), &transcript)
 	requests := 0
-	n, err := receive(wire, tag, limit, func() {}, func(n int) error {
+	n, reused, err := receive(wire, tag, limit, func() {}, func(n int) error {
 		requests++
-		if stopRequesting && requests == limit {
+		if stopRequesting && n == wantFrames+1 {
 			// Simulate a vanished receiver without closing the console's stdin.
 			return nil
 		}
@@ -103,7 +109,20 @@ func testScopeCommand(t *testing.T, stopRequesting bool) {
 		if !bytes.Equal(data, raw) {
 			return fmt.Errorf("frame payload differs from framebuffer")
 		}
-		return savePNG(dir, n, data, true)
+		if err := savePNG(dir, n, data, true); err != nil {
+			return err
+		}
+		if n == 2 && limit == 0 {
+			if err := os.WriteFile(clock, []byte("160.44 0.12\n"), 0600); err != nil {
+				return err
+			}
+		}
+		if !stopRequesting && n == 2 {
+			// Change the next snapshot; the host hasn't requested it yet.
+			raw[len(raw)-1] = 0xff
+			return os.WriteFile(fb, raw, 0600)
+		}
+		return nil
 	})
 	if stopRequesting {
 		if err == nil || !strings.Contains(err.Error(), "receiver did not request the next frame") {
@@ -112,8 +131,17 @@ func testScopeCommand(t *testing.T, stopRequesting bool) {
 	} else if err != nil {
 		t.Fatalf("capture: %v", err)
 	}
-	if n != 2 || requests != limit {
-		t.Fatalf("received %d frames: %v", n, err)
+	if n != wantFrames || requests < n || requests > n+1 || (limit > 0 && requests != limit) || (stopRequesting && requests != n+1) {
+		t.Fatalf("received %d frames after %d requests: %v", n, requests, err)
+	}
+	if reused != wantReused {
+		t.Fatalf("reused %d frames, want %d", reused, wantReused)
+	}
+	for seq := 1; seq <= wantFrames; seq++ {
+		wantSame := !stopRequesting && seq%2 == 0
+		if got := strings.Contains(transcript.String(), fmt.Sprintf("\n%s SAME %d\n", tag, seq)); got != wantSame {
+			t.Fatalf("frame %d: duplicate marker = %v, want %v", seq, got, wantSame)
+		}
 	}
 	if err := writeConsole(shellInput{in}, `printf '%s\n' back-in-shell`); err != nil {
 		t.Fatal(err)
@@ -139,8 +167,8 @@ func testScopeCommand(t *testing.T, stopRequesting bool) {
 }
 
 func TestRejectTruncatedFrame(t *testing.T) {
-	wire := "TEST READY\nTEST NEXT 1\nTEST FRAME 768000 B64\nAAAA\nTEST END\nTEST DONE 1\n"
-	n, err := receive(strings.NewReader(wire), "TEST", 1, func() {}, func(int) error { return nil }, func(int, []byte) error {
+	wire := "TEST READY\nTEST FRAME 768000 B64\nAAAA\nTEST END\nTEST DONE 1\n"
+	n, _, err := receive(strings.NewReader(wire), "TEST", 1, func() {}, func(int) error { return nil }, func(int, []byte) error {
 		t.Fatal("truncated frame reached the PNG writer")
 		return nil
 	})

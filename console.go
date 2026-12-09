@@ -79,7 +79,7 @@ func scriptChunks(tag string) []struct{ command, ack string } {
 	escaped := strings.NewReplacer(`\`, `\\`, "\n", `\n`).Replace(scopeScript)
 	var chunks []struct{ command, ack string }
 	for len(escaped) > 0 {
-		size := min(128, len(escaped))
+		size := min(640, len(escaped))
 		assignment := "dso_script="
 		if len(chunks) != 0 {
 			assignment += `"$dso_script"`

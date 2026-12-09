@@ -22,7 +22,7 @@ const (
 	frameSize = width * height * 2
 )
 
-func receive(r io.Reader, tag string, limit int, onReady func(), request func(int) error, save func(int, []byte) error) (int, error) {
+func receive(r io.Reader, tag string, limit int, onReady func(), request func(int) error, save func(int, []byte) error) (int, int, error) {
 	s := bufio.NewScanner(r)
 	// BusyBox and GNU base64 wrap at 76 columns. Also allow an unwrapped
 	// payload, but cap the scanner and the total size of each frame.
@@ -31,49 +31,71 @@ func receive(r io.Reader, tag string, limit int, onReady func(), request func(in
 	encSize := base64.StdEncoding.EncodedLen(frameSize + 4096)
 	s.Buffer(make([]byte, 4096), encSize+4096)
 	prefix := tag + " "
-	var payload []byte
+	var payload, previous []byte
 	var uu, uuStarted, uuEnded bool
 	ready, requested := false, false
 	var consoleTail string
-	n := 0
+	n, reused := 0, 0
+	requestNext := func() error {
+		if limit > 0 && n >= limit {
+			return nil
+		}
+		if err := request(n + 1); err != nil {
+			return fmt.Errorf("request frame %d: %w", n+1, err)
+		}
+		requested = true
+		return nil
+	}
 	for s.Scan() {
 		line := s.Bytes()
 		if marker, ok := strings.CutPrefix(string(line), prefix); ok {
 			switch {
 			case strings.HasPrefix(marker, "ERROR "):
-				return n, fmt.Errorf("scope: %s", strings.TrimPrefix(marker, "ERROR "))
+				return n, reused, fmt.Errorf("scope: %s", strings.TrimPrefix(marker, "ERROR "))
 			case marker == "READY" && !ready:
 				ready = true
 				onReady()
-			case marker == "NEXT "+strconv.Itoa(n+1) && ready && !requested && payload == nil && n < limit:
-				if err := request(n + 1); err != nil {
-					return n, fmt.Errorf("request frame %d: %w", n+1, err)
+				if err := requestNext(); err != nil {
+					return n, reused, err
 				}
-				requested = true
 			case (marker == "FRAME "+strconv.Itoa(frameSize)+" B64" || marker == "FRAME "+strconv.Itoa(frameSize)+" UU") && requested && payload == nil:
 				requested = false
 				payload = make([]byte, 0, 32*1024)
 				uu, uuStarted, uuEnded = strings.HasSuffix(marker, " UU"), false, false
 			case marker == "END" && payload != nil:
 				if uu && !uuEnded {
-					return n, fmt.Errorf("frame %d: missing uuencode trailer", n+1)
+					return n, reused, fmt.Errorf("frame %d: missing uuencode trailer", n+1)
 				}
 				raw, err := decodeFrame(payload)
 				if err != nil {
-					return n, fmt.Errorf("frame %d: %w", n+1, err)
+					return n, reused, fmt.Errorf("frame %d: %w", n+1, err)
 				}
 				if err := save(n+1, raw); err != nil {
-					return n, fmt.Errorf("output frame %d: %w", n+1, err)
+					return n, reused, fmt.Errorf("output frame %d: %w", n+1, err)
 				}
+				previous = raw
 				n++
 				payload = nil
+				if err := requestNext(); err != nil {
+					return n, reused, err
+				}
+			case marker == "SAME "+strconv.Itoa(n+1) && requested && previous != nil && payload == nil:
+				if err := save(n+1, previous); err != nil {
+					return n, reused, fmt.Errorf("output frame %d: %w", n+1, err)
+				}
+				requested = false
+				n++
+				reused++
+				if err := requestNext(); err != nil {
+					return n, reused, err
+				}
 			case marker == "DONE "+strconv.Itoa(n) && ready && payload == nil:
 				if n == 0 {
-					return n, fmt.Errorf("scope reached the time limit before capturing a frame")
+					return n, reused, fmt.Errorf("scope reached the time limit before capturing a frame")
 				}
-				return n, nil
+				return n, reused, nil
 			default:
-				return n, fmt.Errorf("unexpected scope marker %q", marker)
+				return n, reused, fmt.Errorf("unexpected scope marker %q", marker)
 			}
 			continue
 		}
@@ -82,7 +104,7 @@ func receive(r io.Reader, tag string, limit int, onReady func(), request func(in
 				switch {
 				case !uuStarted:
 					if !bytes.HasPrefix(line, []byte("begin-base64 ")) || !bytes.HasSuffix(line, []byte(" frame")) {
-						return n, fmt.Errorf("frame %d: invalid uuencode header", n+1)
+						return n, reused, fmt.Errorf("frame %d: invalid uuencode header", n+1)
 					}
 					uuStarted = true
 					continue
@@ -91,13 +113,13 @@ func receive(r io.Reader, tag string, limit int, onReady func(), request func(in
 					continue
 				case uuEnded:
 					if len(line) != 0 {
-						return n, fmt.Errorf("frame %d: unexpected data after uuencode trailer", n+1)
+						return n, reused, fmt.Errorf("frame %d: unexpected data after uuencode trailer", n+1)
 					}
 					continue
 				}
 			}
 			if len(payload)+len(line) > encSize {
-				return n, fmt.Errorf("frame %d exceeds the encoded size limit", n+1)
+				return n, reused, fmt.Errorf("frame %d exceeds the encoded size limit", n+1)
 			}
 			payload = append(payload, line...)
 		} else if !ready {
@@ -116,9 +138,9 @@ func receive(r io.Reader, tag string, limit int, onReady func(), request func(in
 		err = io.ErrUnexpectedEOF
 	}
 	if !ready {
-		return n, fmt.Errorf("scope streamer did not start: %w (console tail: %q)", err, strings.TrimSpace(consoleTail))
+		return n, reused, fmt.Errorf("scope streamer did not start: %w (console tail: %q)", err, strings.TrimSpace(consoleTail))
 	}
-	return n, fmt.Errorf("read scope stream: %w", err)
+	return n, reused, fmt.Errorf("read scope stream: %w", err)
 }
 
 func decodeFrame(payload []byte) ([]byte, error) {
