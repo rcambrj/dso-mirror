@@ -1,0 +1,150 @@
+/* One RGB565 frame: mmap -> runs -> fixed-Huffman gzip. No target libc. */
+typedef unsigned char u8;
+typedef unsigned short u16;
+typedef unsigned int u32;
+enum { pixels = 800 * 480, run_bytes = pixels * 4, slots = 8192 };
+
+static u8 runs[run_bytes], packed[run_bytes * 9 / 8 + 64];
+static u32 head[slots], crc_table[256];
+static unsigned out, bits, nbits;
+
+#ifdef __arm__
+static long call(long nr, long a, long b, long c, long d, long e, long f)
+{
+    register long r0 __asm__("r0") = a, r1 __asm__("r1") = b, r2 __asm__("r2") = c;
+    register long r3 __asm__("r3") = d, r4 __asm__("r4") = e, r5 __asm__("r5") = f;
+    register long r7 __asm__("r7") = nr;
+    __asm__ volatile("svc 0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r3), "r"(r4), "r"(r5), "r"(r7) : "memory", "cc");
+    return r0;
+}
+static const u16 *map_frame(const char *path)
+{
+    long fd = call(5, (long)path, 0, 0, 0, 0, 0);
+    if (fd < 0) return 0;
+    long p = call(192, 0, pixels * 2, 1, 1, fd, 0); /* mmap2: read-only, shared */
+    call(6, fd, 0, 0, 0, 0, 0);
+    return (unsigned long)p >= (unsigned long)-4095 ? 0 : (const u16 *)p;
+}
+static long emit(const u8 *p, unsigned n) { return call(4, 1, (long)p, n, 0, 0, 0); }
+#else
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+static const u16 *map_frame(const char *path)
+{
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return 0;
+    struct stat s;
+    void *p = fstat(fd, &s) || s.st_size < pixels * 2 ? MAP_FAILED :
+        mmap(0, pixels * 2, PROT_READ, MAP_SHARED, fd, 0);
+    close(fd);
+    return p == MAP_FAILED ? 0 : p;
+}
+static long emit(const u8 *p, unsigned n) { return write(1, p, n); }
+#endif
+
+static void put(unsigned v, unsigned n)
+{
+    bits |= v << nbits;
+    nbits += n;
+    while (nbits >= 8) {
+        packed[out++] = bits;
+        bits >>= 8;
+        nbits -= 8;
+    }
+}
+
+static void code(unsigned v, unsigned n)
+{
+    unsigned rev = 0;
+    for (unsigned i = 0; i < n; i++, v >>= 1) rev = (rev << 1) | (v & 1);
+    put(rev, n);
+}
+
+static void symbol(unsigned s)
+{
+    if (s < 144) code(s + 48, 8);
+    else if (s < 256) code(s + 256, 9);
+    else if (s < 280) code(s - 256, 7);
+    else code(s - 88, 8);
+}
+
+static void match(unsigned len, unsigned dist)
+{
+    static const u16 lengths[] = {3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258};
+    unsigned l = 28;
+    while (len < lengths[l]) l--;
+    symbol(257 + l);
+    if (l >= 8 && l < 28) put(len - lengths[l], (l >> 2) - 1);
+    unsigned d = 0, base = 1, step = 1;
+    while (dist >= base + step) {
+        base += step;
+        if ((++d & 1) == 0 && d >= 4) step <<= 1;
+    }
+    code(d, 5);
+    if (d >= 4) put(dist - base, (d >> 1) - 1);
+}
+
+static void word(u32 v)
+{
+    for (unsigned k = 0; k < 32; k += 8) packed[out++] = v >> k;
+}
+
+static void gzip_runs(unsigned n)
+{
+    /* A single fixed block. Index the previous position of an aligned run. */
+    static const u8 hdr[10] = {31,139,8,0,0,0,0,0,4,3};
+    for (unsigned i = 0; i < sizeof hdr; i++) packed[out++] = hdr[i];
+    put(3, 3);
+    for (unsigned i = 0; i < n;) {
+        u32 v = runs[i] | (u32)runs[i+1] << 8 | (u32)runs[i+2] << 16 | (u32)runs[i+3] << 24;
+        unsigned h = (v * 2654435761u) >> 19;
+        unsigned prev = head[h] - 1;
+        head[h] = i + 1;
+        unsigned len = 0, limit = n - i < 256 ? n - i : 256;
+        if (prev < i && i - prev <= 32768)
+            while (len < limit && runs[prev + len] == runs[i + len]) len++;
+        len &= ~3u;
+        if (len >= 4) { match(len, i - prev); i += len; }
+        else for (unsigned j = 0; j < 4; j++) symbol(runs[i++]);
+    }
+    symbol(256);
+    if (nbits) put(0, 8 - nbits);
+    for (unsigned i = 0; i < 256; i++) {
+        u32 c = i;
+        for (unsigned j = 0; j < 8; j++) c = (c >> 1) ^ ((0u - (c & 1)) & 0xedb88320u);
+        crc_table[i] = c;
+    }
+    u32 crc = ~0u;
+    for (unsigned i = 0; i < n; i++) crc = (crc >> 8) ^ crc_table[(crc ^ runs[i]) & 255];
+    word(~crc);
+    word(n);
+}
+
+int frame_main(int argc, char **argv)
+{
+    if (argc != 2) return 2;
+    const volatile u16 *fb = map_frame(argv[1]);
+    if (!fb) return 1;
+    unsigned n = 0;
+    for (unsigned i = 0; i < pixels;) {
+        unsigned color = fb[i++], count = 1;
+        while (i < pixels && count < 65535 && fb[i] == color) { i++; count++; }
+        runs[n++] = count; runs[n++] = count >> 8;
+        runs[n++] = color; runs[n++] = color >> 8;
+    }
+    gzip_runs(n);
+    for (unsigned i = 0; i < out;) {
+        long n = emit(packed + i, out - i);
+        if (n <= 0) return 1;
+        i += n;
+    }
+    return 0;
+}
+
+#ifdef __arm__
+__asm__(".text\n.global _start\n_start:\nldr r0,[sp]\nadd r1,sp,#4\nbl frame_main\nmov r7,#1\nsvc #0\n");
+#else
+int main(int argc, char **argv) { return frame_main(argc, argv); }
+#endif

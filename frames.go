@@ -14,31 +14,38 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
 	width     = 800
 	height    = 480
 	frameSize = width * height * 2
+	maxRuns   = width * height * 4
 )
 
-func receive(r io.Reader, tag string, limit int, onReady func(), request func(int) error, save func(int, []byte) error) (int, int, error) {
+func receive(r io.Reader, tag string, limit int, onReady func(), request func(int) error, save func(int, []byte) error, timing *frameTiming) (int, error) {
 	s := bufio.NewScanner(r)
 	// BusyBox and GNU base64 wrap at 76 columns. Also allow an unwrapped
 	// payload, but cap the scanner and the total size of each frame.
 	// Allow for gzip overhead on incompressible frames, but bound wire input
 	// independently of the uncompressed size check.
-	encSize := base64.StdEncoding.EncodedLen(frameSize + 4096)
+	const rleLimit = maxRuns*9/8 + 64
+	encSize := base64.StdEncoding.EncodedLen(rleLimit)
 	s.Buffer(make([]byte, 4096), encSize+4096)
 	prefix := tag + " "
-	var payload, previous []byte
+	var payload []byte
 	var uu, uuStarted, uuEnded bool
 	ready, requested := false, false
 	var consoleTail string
-	n, reused := 0, 0
+	n := 0
+	var sent time.Time
 	requestNext := func() error {
 		if limit > 0 && n >= limit {
 			return nil
+		}
+		if timing != nil {
+			sent = time.Now()
 		}
 		if err := request(n + 1); err != nil {
 			return fmt.Errorf("request frame %d: %w", n+1, err)
@@ -46,56 +53,69 @@ func receive(r io.Reader, tag string, limit int, onReady func(), request func(in
 		requested = true
 		return nil
 	}
+	complete := func() error {
+		var sample frameTiming
+		var measured *frameTiming
+		if timing != nil {
+			sample.reply = time.Since(sent)
+			measured = &sample
+		}
+		data, err := decodePayload(payload, measured)
+		if err != nil {
+			return fmt.Errorf("frame %d: %w", n+1, err)
+		}
+		var start time.Time
+		if timing != nil {
+			start = time.Now()
+		}
+		if err := save(n+1, data); err != nil {
+			return fmt.Errorf("output frame %d: %w", n+1, err)
+		}
+		if timing != nil {
+			timing.count++
+			timing.reply += sample.reply
+			timing.armor += sample.armor
+			timing.inflate += sample.inflate
+			timing.output += time.Since(start)
+		}
+		return nil
+	}
 	for s.Scan() {
 		line := s.Bytes()
 		if marker, ok := strings.CutPrefix(string(line), prefix); ok {
+			kind, format, _ := strings.Cut(marker, " ")
 			switch {
 			case strings.HasPrefix(marker, "ERROR "):
-				return n, reused, fmt.Errorf("scope: %s", strings.TrimPrefix(marker, "ERROR "))
+				return n, fmt.Errorf("scope: %s", strings.TrimPrefix(marker, "ERROR "))
 			case marker == "READY" && !ready:
 				ready = true
 				onReady()
 				if err := requestNext(); err != nil {
-					return n, reused, err
+					return n, err
 				}
-			case (marker == "FRAME "+strconv.Itoa(frameSize)+" B64" || marker == "FRAME "+strconv.Itoa(frameSize)+" UU") && requested && payload == nil:
+			case kind == "RLE" && (format == strconv.Itoa(frameSize)+" B64" || format == strconv.Itoa(frameSize)+" UU") && requested && payload == nil:
 				requested = false
 				payload = make([]byte, 0, 32*1024)
 				uu, uuStarted, uuEnded = strings.HasSuffix(marker, " UU"), false, false
 			case marker == "END" && payload != nil:
 				if uu && !uuEnded {
-					return n, reused, fmt.Errorf("frame %d: missing uuencode trailer", n+1)
+					return n, fmt.Errorf("frame %d: missing uuencode trailer", n+1)
 				}
-				raw, err := decodeFrame(payload)
-				if err != nil {
-					return n, reused, fmt.Errorf("frame %d: %w", n+1, err)
+				if err := complete(); err != nil {
+					return n, err
 				}
-				if err := save(n+1, raw); err != nil {
-					return n, reused, fmt.Errorf("output frame %d: %w", n+1, err)
-				}
-				previous = raw
 				n++
 				payload = nil
 				if err := requestNext(); err != nil {
-					return n, reused, err
-				}
-			case marker == "SAME "+strconv.Itoa(n+1) && requested && previous != nil && payload == nil:
-				if err := save(n+1, previous); err != nil {
-					return n, reused, fmt.Errorf("output frame %d: %w", n+1, err)
-				}
-				requested = false
-				n++
-				reused++
-				if err := requestNext(); err != nil {
-					return n, reused, err
+					return n, err
 				}
 			case marker == "DONE "+strconv.Itoa(n) && ready && payload == nil:
 				if n == 0 {
-					return n, reused, fmt.Errorf("scope reached the time limit before capturing a frame")
+					return n, fmt.Errorf("scope reached the time limit before capturing a frame")
 				}
-				return n, reused, nil
+				return n, nil
 			default:
-				return n, reused, fmt.Errorf("unexpected scope marker %q", marker)
+				return n, fmt.Errorf("unexpected scope marker %q", marker)
 			}
 			continue
 		}
@@ -104,7 +124,7 @@ func receive(r io.Reader, tag string, limit int, onReady func(), request func(in
 				switch {
 				case !uuStarted:
 					if !bytes.HasPrefix(line, []byte("begin-base64 ")) || !bytes.HasSuffix(line, []byte(" frame")) {
-						return n, reused, fmt.Errorf("frame %d: invalid uuencode header", n+1)
+						return n, fmt.Errorf("frame %d: invalid uuencode header: %.160q", n+1, line)
 					}
 					uuStarted = true
 					continue
@@ -113,13 +133,13 @@ func receive(r io.Reader, tag string, limit int, onReady func(), request func(in
 					continue
 				case uuEnded:
 					if len(line) != 0 {
-						return n, reused, fmt.Errorf("frame %d: unexpected data after uuencode trailer", n+1)
+						return n, fmt.Errorf("frame %d: unexpected data after uuencode trailer", n+1)
 					}
 					continue
 				}
 			}
 			if len(payload)+len(line) > encSize {
-				return n, reused, fmt.Errorf("frame %d exceeds the encoded size limit", n+1)
+				return n, fmt.Errorf("frame %d exceeds the encoded size limit", n+1)
 			}
 			payload = append(payload, line...)
 		} else if !ready {
@@ -138,13 +158,21 @@ func receive(r io.Reader, tag string, limit int, onReady func(), request func(in
 		err = io.ErrUnexpectedEOF
 	}
 	if !ready {
-		return n, reused, fmt.Errorf("scope streamer did not start: %w (console tail: %q)", err, strings.TrimSpace(consoleTail))
+		return n, fmt.Errorf("scope streamer did not start: %w (console tail: %q)", err, strings.TrimSpace(consoleTail))
 	}
-	return n, reused, fmt.Errorf("read scope stream: %w", err)
+	return n, fmt.Errorf("read scope stream: %w", err)
 }
 
-func decodeFrame(payload []byte) ([]byte, error) {
+func decodePayload(payload []byte, timing *frameTiming) ([]byte, error) {
+	var start time.Time
+	if timing != nil {
+		start = time.Now()
+	}
 	packed, err := base64.StdEncoding.Strict().AppendDecode(nil, payload)
+	if timing != nil {
+		timing.armor = time.Since(start)
+		start = time.Now()
+	}
 	if err != nil {
 		return nil, fmt.Errorf("invalid base64 payload: %w", err)
 	}
@@ -155,15 +183,44 @@ func decodeFrame(payload []byte) ([]byte, error) {
 	}
 	defer z.Close()
 	z.Multistream(false)
-	raw, err := io.ReadAll(io.LimitReader(z, frameSize+1))
+	runs, err := io.ReadAll(io.LimitReader(z, maxRuns+1))
 	if err != nil {
 		return nil, fmt.Errorf("invalid gzip payload: %w", err)
 	}
-	if len(raw) != frameSize {
-		return nil, fmt.Errorf("got %d framebuffer bytes, want %d", len(raw), frameSize)
+	if len(runs) > maxRuns {
+		return nil, fmt.Errorf("RGB565 run data exceeds the decoded size limit")
 	}
 	if source.Len() != 0 {
 		return nil, fmt.Errorf("unexpected data after gzip member")
+	}
+	raw, err := decodeRuns(runs)
+	if err != nil {
+		return nil, err
+	}
+	if timing != nil {
+		timing.inflate = time.Since(start)
+	}
+	return raw, nil
+}
+
+func decodeRuns(runs []byte) ([]byte, error) {
+	if len(runs)%4 != 0 || len(runs) > maxRuns {
+		return nil, fmt.Errorf("invalid RGB565 run data length %d", len(runs))
+	}
+	raw := make([]byte, frameSize)
+	var pos int
+	for i := 0; i < len(runs); i += 4 {
+		count := int(binary.LittleEndian.Uint16(runs[i:]))
+		end := pos + count*2
+		if count == 0 || end > len(raw) {
+			return nil, fmt.Errorf("invalid RGB565 run length %d at pixel %d", count, pos/2)
+		}
+		for ; pos < end; pos += 2 {
+			raw[pos], raw[pos+1] = runs[i+2], runs[i+3]
+		}
+	}
+	if pos != len(raw) {
+		return nil, fmt.Errorf("RGB565 runs cover %d of %d pixels", pos/2, len(raw)/2)
 	}
 	return raw, nil
 }

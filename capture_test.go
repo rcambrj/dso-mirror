@@ -25,16 +25,15 @@ func (w shellInput) Write(p []byte) (int, error) {
 }
 
 func TestScopeCommandToPNG(t *testing.T) {
-	t.Run("frame_limit", func(t *testing.T) { testScopeCommand(t, 4, 0, 4, false) })
-	t.Run("time_limit", func(t *testing.T) { testScopeCommand(t, 0, 3, 2, false) })
-	t.Run("unlimited_until_receiver_stops", func(t *testing.T) { testScopeCommand(t, 0, 0, 12, true) })
+	helper := buildHostHelper(t)
+	t.Run("frame_limit", func(t *testing.T) { testScopeCommand(t, 4, 0, 4, false, helper, "") })
+	t.Run("time_limit", func(t *testing.T) { testScopeCommand(t, 0, 3, 2, false, helper, "") })
+	t.Run("receiver_timeout", func(t *testing.T) { testScopeCommand(t, 0, 0, 3, true, helper, "") })
+	t.Run("octal_upload", func(t *testing.T) { testScopeCommand(t, 2, 0, 2, false, helper, helperOctal) })
 }
 
-func testScopeCommand(t *testing.T, limit, seconds, wantFrames int, stopRequesting bool) {
-	apps := []string{"sh", "dd", "gzip", "mktemp", "mkfifo", "sleep"}
-	if !stopRequesting {
-		apps = append(apps, "cmp")
-	}
+func testScopeCommand(t *testing.T, limit, seconds, wantFrames int, stopRequesting bool, helper []byte, decoder helperDecoder) {
+	apps := []string{"sh", "gzip", "mktemp", "mkfifo", "sleep"}
 	for _, app := range apps {
 		if _, err := exec.LookPath(app); err != nil {
 			t.Skipf("%s is needed for the shell integration test; use nix develop", app)
@@ -59,16 +58,7 @@ func testScopeCommand(t *testing.T, limit, seconds, wantFrames int, stopRequesti
 	binary.LittleEndian.PutUint16(raw[:2], 0x07ff)
 	fb := write("scope's fake framebuffer", raw)
 	tag := "DSO-TEST"
-	wantReused := wantFrames / 2
-	if stopRequesting {
-		wantReused = 0
-	}
-	cmd := scopeCommand(tag, limit, seconds, 1, 1, stopRequesting, fb, dir, clock)
-	for _, chunk := range scriptChunks("DSO-XXXXXXXXXXXXXXXX") {
-		if strings.ContainsAny(chunk.command, "\r\n") || len(chunk.command) >= 1024 {
-			t.Fatal("scope command lines must fit the BusyBox line editor")
-		}
-	}
+	cmd := scopeCommand(tag, limit, seconds, 1, fb, dir, clock)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	shell := exec.CommandContext(ctx, "sh", "-s")
@@ -87,7 +77,24 @@ func testScopeCommand(t *testing.T, limit, seconds, wantFrames int, stopRequesti
 	defer func() { cancel(); _ = shell.Wait() }()
 	source := &serialReader{port: out}
 	reader := bufio.NewReader(source)
-	if err := uploadScopeScript(ctx, shellInput{in}, source, reader, tag); err != nil {
+	if decoder == "" {
+		decoder, err = probeHelperDecoder(ctx, shellInput{in}, source, reader, tag)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	script, err := embedNativeHelper(helper, scopeScript, decoder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chunks := scriptChunks("DSO-XXXXXXXXXXXXXXXX", script)
+	t.Logf("streamer upload: %d acknowledged writes", len(chunks))
+	for _, chunk := range chunks {
+		if strings.ContainsAny(chunk.command, "\r\n") || len(chunk.command)+1 > 960 {
+			t.Fatal("scope command lines must fit the BusyBox line editor")
+		}
+	}
+	if err := uploadScopeScript(ctx, shellInput{in}, source, reader, tag, script); err != nil {
 		t.Fatal(err)
 	}
 	// Restore the read context after the upload deadline ends.
@@ -98,7 +105,8 @@ func testScopeCommand(t *testing.T, limit, seconds, wantFrames int, stopRequesti
 	var transcript bytes.Buffer
 	wire := io.TeeReader(io.MultiReader(strings.NewReader(cmd+"\r\n"), reader), &transcript)
 	requests := 0
-	n, reused, err := receive(wire, tag, limit, func() {}, func(n int) error {
+	timing := &frameTiming{}
+	n, err := receive(wire, tag, limit, func() {}, func(n int) error {
 		requests++
 		if stopRequesting && n == wantFrames+1 {
 			// Simulate a vanished receiver without closing the console's stdin.
@@ -112,7 +120,7 @@ func testScopeCommand(t *testing.T, limit, seconds, wantFrames int, stopRequesti
 		if err := savePNG(dir, n, data, true); err != nil {
 			return err
 		}
-		if n == 2 && limit == 0 {
+		if n == 2 && seconds > 0 {
 			if err := os.WriteFile(clock, []byte("160.44 0.12\n"), 0600); err != nil {
 				return err
 			}
@@ -123,7 +131,7 @@ func testScopeCommand(t *testing.T, limit, seconds, wantFrames int, stopRequesti
 			return os.WriteFile(fb, raw, 0600)
 		}
 		return nil
-	})
+	}, timing)
 	if stopRequesting {
 		if err == nil || !strings.Contains(err.Error(), "receiver did not request the next frame") {
 			t.Fatalf("expected receiver timeout, got %v", err)
@@ -134,14 +142,11 @@ func testScopeCommand(t *testing.T, limit, seconds, wantFrames int, stopRequesti
 	if n != wantFrames || requests < n || requests > n+1 || (limit > 0 && requests != limit) || (stopRequesting && requests != n+1) {
 		t.Fatalf("received %d frames after %d requests: %v", n, requests, err)
 	}
-	if reused != wantReused {
-		t.Fatalf("reused %d frames, want %d", reused, wantReused)
+	if timing.count != n {
+		t.Fatalf("timed %d frames, want %d", timing.count, n)
 	}
-	for seq := 1; seq <= wantFrames; seq++ {
-		wantSame := !stopRequesting && seq%2 == 0
-		if got := strings.Contains(transcript.String(), fmt.Sprintf("\n%s SAME %d\n", tag, seq)); got != wantSame {
-			t.Fatalf("frame %d: duplicate marker = %v, want %v", seq, got, wantSame)
-		}
+	if got := strings.Count(transcript.String(), "\n"+tag+" RLE "); got != wantFrames {
+		t.Fatalf("received %d full-frame markers, want %d", got, wantFrames)
 	}
 	if err := writeConsole(shellInput{in}, `printf '%s\n' back-in-shell`); err != nil {
 		t.Fatal(err)
@@ -167,13 +172,32 @@ func testScopeCommand(t *testing.T, limit, seconds, wantFrames int, stopRequesti
 }
 
 func TestRejectTruncatedFrame(t *testing.T) {
-	wire := "TEST READY\nTEST FRAME 768000 B64\nAAAA\nTEST END\nTEST DONE 1\n"
-	n, _, err := receive(strings.NewReader(wire), "TEST", 1, func() {}, func(int) error { return nil }, func(int, []byte) error {
+	wire := "TEST READY\nTEST RLE 768000 B64\nAAAA\nTEST END\nTEST DONE 1\n"
+	n, err := receive(strings.NewReader(wire), "TEST", 1, func() {}, func(int) error { return nil }, func(int, []byte) error {
 		t.Fatal("truncated frame reached the PNG writer")
 		return nil
-	})
+	}, nil)
 	if n != 0 || err == nil || !strings.Contains(err.Error(), "invalid gzip payload") {
 		t.Fatalf("received %d frames: %v", n, err)
+	}
+}
+
+func TestPackedStreamerRejectsCorruptArchive(t *testing.T) {
+	if _, err := exec.LookPath("gzip"); err != nil {
+		t.Skip("gzip is needed for the shell integration test")
+	}
+	zipped, err := gzipUpload([]byte("printf 'should not execute\\n'\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	zipped[len(zipped)-8] ^= 1 // corrupt the gzip CRC, leaving the script intact
+	script, err := packedStreamer(zipped, helperOctal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command("sh", "-c", script, "dso-mirror", "DSO-TEST").CombinedOutput()
+	if err == nil || !bytes.Contains(out, []byte("DSO-TEST ERROR cannot unpack streamer\n")) || bytes.Contains(out, []byte("should not execute")) {
+		t.Fatalf("corrupt upload: %q, %v", out, err)
 	}
 }
 
@@ -195,7 +219,7 @@ func TestUploadStopsWithoutAcknowledgement(t *testing.T) {
 	var written strings.Builder
 	// An echoed command isn't an acknowledgement, even if it mentions the marker.
 	source := &serialReader{port: strings.NewReader("printf '\\n%s\\n' 'DSO-TEST UPLOAD 1'\r\n")}
-	err := uploadScopeScript(context.Background(), &written, source, bufio.NewReader(source), "DSO-TEST")
+	err := uploadScopeScript(context.Background(), &written, source, bufio.NewReader(source), "DSO-TEST", scopeScript)
 	if err == nil || !strings.Contains(err.Error(), "acknowledge streamer chunk 1") {
 		t.Fatalf("expected an acknowledgement error, got %v", err)
 	}

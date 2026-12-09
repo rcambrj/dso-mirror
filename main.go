@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -24,9 +25,9 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
 
-func scopeCommand(tag string, frames, seconds, receiverTimeout, gzipLevel int, fullFrames bool, fb, info, clock string) string {
-	return fmt.Sprintf(`sh -c "$(printf '%%b' "$dso_script")" dso-mirror %s %d %d %d %d %t %s %s %s; unset dso_script`,
-		shellQuote(tag), frames, seconds, receiverTimeout, gzipLevel, fullFrames, shellQuote(fb), shellQuote(info), shellQuote(clock))
+func scopeCommand(tag string, frames, seconds, receiverTimeout int, fb, info, clock string) string {
+	return fmt.Sprintf(`sh -c "$(printf '%%b' "$dso_script")" dso-mirror %s %d %d %d %s %s %s; unset dso_script`,
+		shellQuote(tag), frames, seconds, receiverTimeout, shellQuote(fb), shellQuote(info), shellQuote(clock))
 }
 
 // A go-serial read timeout returns (0, nil), which is not an end of stream.
@@ -56,9 +57,7 @@ func run(ctx context.Context, args []string) error {
 	frames := fs.Int("frames", 0, "maximum number of frames (0 for unlimited, up to 10000)")
 	seconds := fs.Int("seconds", 0, "scope capture time limit in seconds (0 for unlimited, up to 600)")
 	receiverTimeout := fs.Int("receiver-timeout", 5, "seconds to wait for a frame request or transfer (1–600)")
-	gzipLevel := fs.Int("gzip-level", 1, "scope gzip compression level (1–9)")
-	fullFrames := fs.Bool("full-frames", false, "send full framebuffer data even when the display has not changed")
-	stats := fs.Bool("stats", false, "report script upload time, stream time, and serial bytes")
+	stats := fs.Bool("stats", false, "report startup and capture timings and serial bytes")
 	out := fs.String("out", "captures", "parent directory for a new capture run")
 	web := fs.Bool("web", false, "show the latest frame in a browser instead of saving PNGs")
 	listen := fs.String("listen", "127.0.0.1:37620", "HTTP listen address for -web")
@@ -87,8 +86,17 @@ func run(ctx context.Context, args []string) error {
 	if *receiverTimeout < 1 || *receiverTimeout > 600 {
 		return errors.New("-receiver-timeout must be 1–600 seconds")
 	}
-	if *gzipLevel < 1 || *gzipLevel > 9 {
-		return errors.New("-gzip-level must be 1–9")
+	exe, err := os.Executable()
+	if err != nil {
+		return fmt.Errorf("locate dso-mirror executable: %w", err)
+	}
+	exe, err = filepath.EvalSymlinks(exe)
+	if err != nil {
+		return fmt.Errorf("resolve dso-mirror executable: %w", err)
+	}
+	helper, err := loadNativeHelper(filepath.Join(filepath.Dir(exe), "frame-arm"))
+	if err != nil {
+		return fmt.Errorf("load frame-arm beside dso-mirror (build with sh native/build.sh frame-arm): %w", err)
 	}
 	user := ""
 	if *login {
@@ -101,7 +109,7 @@ func run(ctx context.Context, args []string) error {
 	}
 
 	startCapture := func(ctx context.Context, publish func(int, []byte) error) error {
-		return capture(ctx, *portName, user, *frames, *seconds, *receiverTimeout, *gzipLevel, *fullFrames, *stats, publish)
+		return capture(ctx, *portName, user, *frames, *seconds, *receiverTimeout, *stats, helper, publish)
 	}
 	if *web {
 		if *listen == "" {
@@ -122,7 +130,8 @@ func run(ctx context.Context, args []string) error {
 	})
 }
 
-func capture(ctx context.Context, portName, user string, frames, seconds, receiverTimeout, gzipLevel int, fullFrames, stats bool, publish func(int, []byte) error) error {
+func capture(ctx context.Context, portName, user string, frames, seconds, receiverTimeout int, stats bool, helper []byte, publish func(int, []byte) error) error {
+	openStart := time.Now()
 	port, err := serial.Open(portName, &serial.Mode{BaudRate: 115200})
 	if err != nil {
 		return fmt.Errorf("open %s: %w", portName, err)
@@ -140,11 +149,19 @@ func capture(ctx context.Context, portName, user string, frames, seconds, receiv
 	// 80 random bits keep sessions distinct without repeating a long tag on the wire.
 	tag := "DSO-" + rand.Text()[:16]
 	start := time.Now()
-	if err := uploadScopeScript(ctx, port, source, reader, tag); err != nil {
+	decoder, err := probeHelperDecoder(ctx, port, source, reader, tag)
+	if err != nil {
+		return fmt.Errorf("probe scope helper decoder: %w", err)
+	}
+	script, err := embedNativeHelper(helper, scopeScript, decoder)
+	if err != nil {
+		return err
+	}
+	if err := uploadScopeScript(ctx, port, source, reader, tag, script); err != nil {
 		return err
 	}
 	streamStart, streamBytes := time.Now(), source.bytes
-	cmd := scopeCommand(tag, frames, seconds, receiverTimeout, gzipLevel, fullFrames, "/dev/fb0", "/sys/class/graphics/fb0", "/proc/uptime")
+	cmd := scopeCommand(tag, frames, seconds, receiverTimeout, "/dev/fb0", "/sys/class/graphics/fb0", "/proc/uptime")
 	if err := writeConsole(port, cmd); err != nil {
 		return err
 	}
@@ -160,7 +177,13 @@ func capture(ctx context.Context, portName, user string, frames, seconds, receiv
 		source.ctx, cancelRead = context.WithTimeout(streamCtx, time.Duration(receiverTimeout+2)*time.Second)
 	}
 	source.ctx = startup
-	n, reused, err := receive(reader, tag, frames, func() {
+	var timing *frameTiming
+	if stats {
+		timing = &frameTiming{}
+	}
+	var ready time.Time
+	n, err := receive(reader, tag, frames, func() {
+		ready = time.Now()
 		if seconds > 0 {
 			streamCtx, cancelStream = context.WithTimeout(ctx, time.Duration(seconds+2)*time.Second)
 		}
@@ -168,12 +191,17 @@ func capture(ctx context.Context, portName, user string, frames, seconds, receiv
 	}, func(n int) error {
 		resetReadDeadline()
 		return requestFrame(source.ctx, port, tag, n)
-	}, publish)
+	}, publish, timing)
 	elapsed := time.Since(start)
 	fmt.Printf("Captured %d frame(s) in %.2fs (%.2f frames/s)\n", n, elapsed.Seconds(), float64(n)/elapsed.Seconds())
-	if stats {
+	if timing != nil {
 		stream := time.Since(streamStart).Seconds()
-		fmt.Printf("Upload %.2fs; stream %.2fs (%.2f frames/s), %d serial bytes read, %d unchanged frames reused\n", streamStart.Sub(start).Seconds(), stream, float64(n)/stream, source.bytes-streamBytes, reused)
+		fmt.Printf("Console %.3fs; upload %.3fs; stream %.3fs (%.2f frames/s), %d serial bytes read\n", start.Sub(openStart).Seconds(), streamStart.Sub(start).Seconds(), stream, float64(n)/stream, source.bytes-streamBytes)
+		fmt.Printf("Native helper upload encoding: %s\n", decoder)
+		if !ready.IsZero() {
+			fmt.Printf("Launch to READY %.3fs\n", ready.Sub(streamStart).Seconds())
+		}
+		timing.report()
 	}
 	return err
 }

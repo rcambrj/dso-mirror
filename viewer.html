@@ -41,8 +41,10 @@
       statusText.textContent = seq ? `Live · Frame ${seq}` : 'Waiting for the first frame…';
     } catch (error) {
       statusText.textContent = 'Viewer disconnected. Check the CLI output. Retrying…';
+      setTimeout(poll, 1000);
+      return;
     }
-    setTimeout(poll, 250);
+    setTimeout(poll, 100);
   }
   poll();
 </script>

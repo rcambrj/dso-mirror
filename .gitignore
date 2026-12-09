@@ -8,4 +8,5 @@ result-*
 # Local build and screen captures
 /dso-mirror
 /dso-mirror.exe
+/frame-arm
 /captures/

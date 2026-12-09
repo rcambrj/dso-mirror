@@ -6,12 +6,13 @@
 
 ```sh
 nix develop path:.
+sh native/build.sh frame-arm
 go build -o dso-mirror .
 ./dso-mirror -list
 ./dso-mirror -port /dev/cu.usbmodem21201 -frames 1 -seconds 3
 ```
 
-Choose the scope's port (`/dev/cu.usbmodem…` on macOS, `/dev/ttyACM…` on Linux, or `COM…` on Windows). Close other serial tools before opening the port. At the scope's login prompt, the CLI sends `root` by default; override it with `-username NAME`. Use `-login=false` to require an already-open shell.
+Keep `frame-arm` beside `dso-mirror`. Both browser and PNG capture use it automatically. Choose the scope's port (`/dev/cu.usbmodem…` on macOS, `/dev/ttyACM…` on Linux, or `COM…` on Windows). Close other serial tools before opening the port. At the scope's login prompt, the CLI sends `root` by default; override it with `-username NAME`. Use `-login=false` to require an already-open shell.
 
 Capture runs until you press Ctrl+C by default. Set `-frames N` or `-seconds N` to stop automatically; `0` disables either limit. Each file-mode run writes numbered PNGs to its own directory under `captures/` (change the parent with `-out`). If the colors are reversed compared with the scope, pass `-swap-rb=false`.
 
@@ -29,13 +30,17 @@ Use `-listen 127.0.0.1:8081` to choose another port. The viewer uses plain HTTP 
 
 ## Capture performance
 
-Use `-stats` to see script upload time, stream rate, serial bytes read, and the number of unchanged frames reused. The scope compares consecutive snapshots byte for byte and sends a short marker if they are identical. File mode still writes one numbered PNG per requested frame. Use `-full-frames` to send every framebuffer over USB, or `-gzip-level 1` through `-gzip-level 9` to experiment with changed-frame compression.
+Use `-stats` for startup times, stream FPS, serial bytes and mean per-frame timing (request-to-reply, base64 decode, inflate and run expansion, and output). After the one-frame smoke test, benchmark the viewer with:
 
-On a DSO2D15 with a stationary display, a 12-frame run took **12.68 s** including startup, down from **15.87 s** before the optimization. With the new CLI, reuse cut serial input from **243 KB to 21 KB** compared with `-full-frames`. Changed frames still need a full transfer: gzip level 9 reduced the serial bytes per full frame by about 39% on the test screen, but was over three times slower than level 1, so level 1 remains the default. These rates depend on the display contents.
+```sh
+./dso-mirror -port /dev/cu.usbmodem21201 -web -stats -frames 8 -seconds 30
+```
+
+An eight-frame DSO2D15 web benchmark with a live trace measured **1.41 fps** and **617 ms** mean request-to-reply with the native encoder, versus **0.86 fps** and **1,111 ms** with the former shell encoder. Publishing each PNG took about **6 ms**. The browser polls 100 ms after each completed request; browser polling, decode, and paint aren't included in CLI stats.
 
 ## How it works
 
-The host launches an on-demand shell command that reads `/dev/fb0`. The PoC expects an 800 × 480 little-endian RGB565 display with 1600-byte rows and no panning; it checks the framebuffer metadata before capture. Inspired by [dsomod's live-screen compression](https://raw.githubusercontent.com/smhgzll/hantek_dso2000_custom_firmware/main/workspace/custom_fw/src/dsomod/web.c), the scope skips sending unchanged pixel data and gzips changed frames before encoding them with `uuencode -m` or `base64`. The base64 layer lets the serial TTY carry the compressed bytes without changing its settings. A shell watchdog bounds each transfer, and temporary snapshots and pipes are removed when the streamer exits.
+The host uploads the streamer and `frame-arm` for each session. It probes for `base64 -d` and `uudecode -o -` for compact uploads, with octal escapes as a fallback. The helper maps `/dev/fb0` and encodes each requested frame as lossless RGB565 runs compressed with fixed-Huffman gzip, inspired by [dsomod's live-screen compression](https://raw.githubusercontent.com/smhgzll/hantek_dso2000_custom_firmware/main/workspace/custom_fw/src/dsomod/web.c). The streamer checks for an 800 × 480 little-endian RGB565 display with 1600-byte rows and no panning. It sends compressed frames over the USB console using base64 text encoding. A shell watchdog bounds each transfer, and the temporary helper and pipe are removed when the streamer exits.
 
 There are no scope-side files to install and no startup changes. The CLI requests one frame at a time. If the CLI quits or stops responding, the streamer returns to the shell after `-receiver-timeout` seconds (default `5`), or sooner if the overall `-seconds` limit expires. The same timeout caps a stalled frame transfer; raise it if your connection needs longer per frame. After interrupting capture, allow that timeout before reconnecting. In web mode the CLI is the receiver, so closing the browser tab does not stop capture. If the console remains stuck, reboot the scope. See [AGENTS.md](AGENTS.md) for the device rules.
 
