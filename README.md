@@ -23,7 +23,7 @@ If the streamer doesn't start within three seconds of launch, the CLI reports th
 ./dso-mirror -port /dev/cu.usbmodem21201 -web -frames 60 -seconds 90
 ```
 
-Open <http://127.0.0.1:8080/>. The viewer shows the latest available frame as it arrives, without writing PNGs to disk. When the single capture reaches its frame or time limit, the CLI releases the serial port and keeps the last image available until you press Ctrl+C. The latest image is also available directly at `/frame.png` (HTTP 204 until the first frame).
+Open <http://127.0.0.1:37620/>. The viewer shows the latest available frame as it arrives, without writing PNGs to disk. When the single capture reaches its frame or time limit, the CLI releases the serial port and keeps the last image available until you press Ctrl+C. The latest image is also available directly at `/frame.png` (HTTP 204 until the first frame).
 
 Use `-listen 127.0.0.1:8081` to choose another port. The viewer uses plain HTTP without authentication; keep it on loopback unless you intend to share the scope display on a trusted network.
 
@@ -31,7 +31,7 @@ Use `-listen 127.0.0.1:8081` to choose another port. The viewer uses plain HTTP 
 
 The host launches an on-demand shell command that reads `/dev/fb0`. The PoC expects an 800 × 480 little-endian RGB565 display with 1600-byte rows and no panning; it checks the framebuffer metadata before capture. Inspired by [dsomod's live-screen compression](https://raw.githubusercontent.com/smhgzll/hantek_dso2000_custom_firmware/main/workspace/custom_fw/src/dsomod/web.c), the scope gzips each frame before encoding it with `uuencode -m` or `base64`. The base64 layer lets the serial TTY carry the compressed bytes without changing its settings. A shell watchdog bounds each transfer, and temporary pipes are removed when the streamer exits.
 
-There are no scope-side files to install and no startup changes. The streamer stops at the frame or time limit and normally returns to the shell. If interrupted from the host, allow the scope-side time limit to expire before connecting again. If the console remains stuck, reboot the scope. See [AGENTS.md](AGENTS.md) for the device rules.
+There are no scope-side files to install and no startup changes. The CLI requests one frame at a time. If the CLI quits or stops responding, the streamer returns to the shell after `-receiver-timeout` seconds (default `5`), or sooner if the overall `-seconds` limit expires. The same timeout caps a stalled frame transfer; raise it if your connection needs longer per frame. After interrupting capture, allow that timeout before reconnecting. In web mode the CLI is the receiver, so closing the browser tab does not stop capture. If the console remains stuck, reboot the scope. See [AGENTS.md](AGENTS.md) for the device rules.
 
 ## Verification
 

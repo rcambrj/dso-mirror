@@ -24,9 +24,9 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
 
-func scopeCommand(tag string, frames, seconds int, fb, info, clock string) string {
-	return fmt.Sprintf(`sh -c "$(printf '%%b' "$dso_script")" dso-mirror %s %d %d %s %s %s; unset dso_script`,
-		shellQuote(tag), frames, seconds, shellQuote(fb), shellQuote(info), shellQuote(clock))
+func scopeCommand(tag string, frames, seconds, receiverTimeout int, fb, info, clock string) string {
+	return fmt.Sprintf(`sh -c "$(printf '%%b' "$dso_script")" dso-mirror %s %d %d %d %s %s %s; unset dso_script`,
+		shellQuote(tag), frames, seconds, receiverTimeout, shellQuote(fb), shellQuote(info), shellQuote(clock))
 }
 
 // A go-serial read timeout returns (0, nil), which is not an end of stream.
@@ -53,9 +53,10 @@ func run(ctx context.Context, args []string) error {
 	list := fs.Bool("list", false, "list serial ports without opening them")
 	frames := fs.Int("frames", 10, "maximum number of frames (1–10000)")
 	seconds := fs.Int("seconds", 30, "scope capture time limit in seconds (1–600)")
+	receiverTimeout := fs.Int("receiver-timeout", 5, "seconds to wait for a frame request or transfer (1–600)")
 	out := fs.String("out", "captures", "parent directory for a new capture run")
 	web := fs.Bool("web", false, "show the latest frame in a browser instead of saving PNGs")
-	listen := fs.String("listen", "127.0.0.1:8080", "HTTP listen address for -web")
+	listen := fs.String("listen", "127.0.0.1:37620", "HTTP listen address for -web")
 	swap := fs.Bool("swap-rb", true, "swap framebuffer red and blue to match the panel")
 	login := fs.Bool("login", true, "log in automatically if the scope requests a username")
 	username := fs.String("username", "root", "username for the passwordless scope console")
@@ -78,6 +79,9 @@ func run(ctx context.Context, args []string) error {
 	if *frames < 1 || *frames > 10000 || *seconds < 1 || *seconds > 600 {
 		return errors.New("-frames must be 1–10000 and -seconds must be 1–600")
 	}
+	if *receiverTimeout < 1 || *receiverTimeout > 600 {
+		return errors.New("-receiver-timeout must be 1–600 seconds")
+	}
 	user := ""
 	if *login {
 		user = *username
@@ -93,7 +97,7 @@ func run(ctx context.Context, args []string) error {
 			return errors.New("-listen must be a host:port address")
 		}
 		return serveViewer(ctx, *listen, *swap, func(ctx context.Context, publish func(int, []byte) error) error {
-			return capture(ctx, *portName, user, *frames, *seconds, publish)
+			return capture(ctx, *portName, user, *frames, *seconds, *receiverTimeout, publish)
 		})
 	}
 	if err := os.MkdirAll(*out, 0755); err != nil {
@@ -104,12 +108,12 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 	fmt.Printf("Saving frames under %s\n", dir)
-	return capture(ctx, *portName, user, *frames, *seconds, func(i int, raw []byte) error {
+	return capture(ctx, *portName, user, *frames, *seconds, *receiverTimeout, func(i int, raw []byte) error {
 		return savePNG(dir, i, raw, *swap)
 	})
 }
 
-func capture(ctx context.Context, portName, user string, frames, seconds int, publish func(int, []byte) error) error {
+func capture(ctx context.Context, portName, user string, frames, seconds, receiverTimeout int, publish func(int, []byte) error) error {
 	port, err := serial.Open(portName, &serial.Mode{BaudRate: 115200})
 	if err != nil {
 		return fmt.Errorf("open %s: %w", portName, err)
@@ -129,7 +133,7 @@ func capture(ctx context.Context, portName, user string, frames, seconds int, pu
 	if err := uploadScopeScript(ctx, port, source, reader, tag); err != nil {
 		return err
 	}
-	cmd := scopeCommand(tag, frames, seconds, "/dev/fb0", "/sys/class/graphics/fb0", "/proc/uptime")
+	cmd := scopeCommand(tag, frames, seconds, receiverTimeout, "/dev/fb0", "/sys/class/graphics/fb0", "/proc/uptime")
 	if err := writeConsole(port, cmd); err != nil {
 		return err
 	}
@@ -141,9 +145,22 @@ func capture(ctx context.Context, portName, user string, frames, seconds int, pu
 	n, err := receive(reader, tag, frames, func() {
 		source.ctx, cancelStream = context.WithTimeout(ctx, time.Duration(seconds+2)*time.Second)
 		cancelStartup()
-	}, publish)
+	}, func(n int) error { return requestFrame(source.ctx, port, tag, n) }, publish)
 	elapsed := time.Since(start)
 	fmt.Printf("Captured %d frame(s) in %.2fs (%.2f frames/s)\n", n, elapsed.Seconds(), float64(n)/elapsed.Seconds())
+	return err
+}
+
+func requestFrame(ctx context.Context, w io.Writer, tag string, n int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// This is a shell comment even if the request arrives after capture exits.
+	line := fmt.Sprintf("# %s NEXT %d\n", tag, n)
+	written, err := io.WriteString(w, line)
+	if err == nil && written != len(line) {
+		return io.ErrShortWrite
+	}
 	return err
 }
 

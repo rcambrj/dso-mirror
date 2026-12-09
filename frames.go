@@ -22,7 +22,7 @@ const (
 	frameSize = width * height * 2
 )
 
-func receive(r io.Reader, tag string, limit int, onReady func(), save func(int, []byte) error) (int, error) {
+func receive(r io.Reader, tag string, limit int, onReady func(), request func(int) error, save func(int, []byte) error) (int, error) {
 	s := bufio.NewScanner(r)
 	// BusyBox and GNU base64 wrap at 76 columns. Also allow an unwrapped
 	// payload, but cap the scanner and the total size of each frame.
@@ -33,7 +33,7 @@ func receive(r io.Reader, tag string, limit int, onReady func(), save func(int, 
 	prefix := tag + " "
 	var payload []byte
 	var uu, uuStarted, uuEnded bool
-	ready := false
+	ready, requested := false, false
 	var consoleTail string
 	n := 0
 	for s.Scan() {
@@ -45,7 +45,13 @@ func receive(r io.Reader, tag string, limit int, onReady func(), save func(int, 
 			case marker == "READY" && !ready:
 				ready = true
 				onReady()
-			case (marker == "FRAME "+strconv.Itoa(frameSize)+" B64" || marker == "FRAME "+strconv.Itoa(frameSize)+" UU") && ready && payload == nil && n < limit:
+			case marker == "NEXT "+strconv.Itoa(n+1) && ready && !requested && payload == nil && n < limit:
+				if err := request(n + 1); err != nil {
+					return n, fmt.Errorf("request frame %d: %w", n+1, err)
+				}
+				requested = true
+			case (marker == "FRAME "+strconv.Itoa(frameSize)+" B64" || marker == "FRAME "+strconv.Itoa(frameSize)+" UU") && requested && payload == nil:
+				requested = false
 				payload = make([]byte, 0, 32*1024)
 				uu, uuStarted, uuEnded = strings.HasSuffix(marker, " UU"), false, false
 			case marker == "END" && payload != nil:

@@ -25,6 +25,11 @@ func (w shellInput) Write(p []byte) (int, error) {
 }
 
 func TestScopeCommandToPNG(t *testing.T) {
+	t.Run("complete", func(t *testing.T) { testScopeCommand(t, false) })
+	t.Run("receiver_stops", func(t *testing.T) { testScopeCommand(t, true) })
+}
+
+func testScopeCommand(t *testing.T, stopRequesting bool) {
 	for _, app := range []string{"sh", "dd", "gzip", "mktemp", "mkfifo", "sleep"} {
 		if _, err := exec.LookPath(app); err != nil {
 			t.Skipf("%s is needed for the shell integration test; use nix develop", app)
@@ -49,7 +54,11 @@ func TestScopeCommandToPNG(t *testing.T) {
 	binary.LittleEndian.PutUint16(raw[:2], 0x07ff)
 	fb := write("scope's fake framebuffer", raw)
 	tag := "DSO-TEST"
-	cmd := scopeCommand(tag, 2, 2, fb, dir, clock)
+	limit := 2
+	if stopRequesting {
+		limit++
+	}
+	cmd := scopeCommand(tag, limit, 3, 1, fb, dir, clock)
 	for _, chunk := range scriptChunks(tag) {
 		if strings.ContainsAny(chunk.command, "\r\n") || len(chunk.command) >= 1024 {
 			t.Fatal("scope command lines must fit the BusyBox line editor")
@@ -81,18 +90,36 @@ func TestScopeCommandToPNG(t *testing.T) {
 	if err := writeConsole(shellInput{in}, cmd); err != nil {
 		t.Fatal(err)
 	}
-	if err := in.Close(); err != nil {
-		t.Fatal(err)
-	}
 	wire := io.MultiReader(strings.NewReader(cmd+"\r\n"), reader)
-	n, err := receive(wire, tag, 2, func() {}, func(n int, data []byte) error {
+	requests := 0
+	n, err := receive(wire, tag, limit, func() {}, func(n int) error {
+		requests++
+		if stopRequesting && requests == limit {
+			// Simulate a vanished receiver without closing the console's stdin.
+			return nil
+		}
+		return requestFrame(ctx, shellInput{in}, tag, n)
+	}, func(n int, data []byte) error {
 		if !bytes.Equal(data, raw) {
 			return fmt.Errorf("frame payload differs from framebuffer")
 		}
 		return savePNG(dir, n, data, true)
 	})
-	if err != nil || n != 2 {
+	if stopRequesting {
+		if err == nil || !strings.Contains(err.Error(), "receiver did not request the next frame") {
+			t.Fatalf("expected receiver timeout, got %v", err)
+		}
+	} else if err != nil {
+		t.Fatalf("capture: %v", err)
+	}
+	if n != 2 || requests != limit {
 		t.Fatalf("received %d frames: %v", n, err)
+	}
+	if err := writeConsole(shellInput{in}, `printf '%s\n' back-in-shell`); err != nil {
+		t.Fatal(err)
+	}
+	if line, err := reader.ReadString('\n'); err != nil || line != "back-in-shell\n" {
+		t.Fatalf("shell did not resume: %q, %v", line, err)
 	}
 	f, err := os.Open(filepath.Join(dir, "frame-00002.png"))
 	if err != nil {
@@ -112,8 +139,8 @@ func TestScopeCommandToPNG(t *testing.T) {
 }
 
 func TestRejectTruncatedFrame(t *testing.T) {
-	wire := "TEST READY\nTEST FRAME 768000 B64\nAAAA\nTEST END\nTEST DONE 1\n"
-	n, err := receive(strings.NewReader(wire), "TEST", 1, func() {}, func(int, []byte) error {
+	wire := "TEST READY\nTEST NEXT 1\nTEST FRAME 768000 B64\nAAAA\nTEST END\nTEST DONE 1\n"
+	n, err := receive(strings.NewReader(wire), "TEST", 1, func() {}, func(int) error { return nil }, func(int, []byte) error {
 		t.Fatal("truncated frame reached the PNG writer")
 		return nil
 	})
