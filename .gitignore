@@ -1,0 +1,11 @@
+# direnv
+.direnv/
+
+# nix
+result
+result-*
+
+# Local build and screen captures
+/dso-mirror
+/dso-mirror.exe
+/captures/
