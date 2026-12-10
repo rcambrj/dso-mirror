@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -255,8 +256,22 @@ func savePNG(path string, raw []byte, swap bool) error {
 	return os.Rename(f.Name(), path)
 }
 
+type pngScratch struct {
+	img    *image.RGBA
+	buffer *png.EncoderBuffer
+}
+
+func (s *pngScratch) Get() *png.EncoderBuffer { return s.buffer }
+func (s *pngScratch) Put(b *png.EncoderBuffer) { s.buffer = b }
+
+var pngScratchPool = sync.Pool{New: func() any {
+	return &pngScratch{img: image.NewRGBA(image.Rect(0, 0, width, height))}
+}}
+
 func writePNG(w io.Writer, raw []byte, swap bool) error {
-	img := image.NewRGBA(image.Rect(0, 0, width, height))
+	scratch := pngScratchPool.Get().(*pngScratch)
+	defer pngScratchPool.Put(scratch)
+	img := scratch.img
 	for i := 0; i < width*height; i++ {
 		p := binary.LittleEndian.Uint16(raw[i*2:])
 		r, g, b := uint8(p>>11), uint8(p>>5)&63, uint8(p)&31
@@ -268,6 +283,6 @@ func writePNG(w io.Writer, raw []byte, swap bool) error {
 		img.Pix[i*4+2] = b<<3 | b>>2
 		img.Pix[i*4+3] = 255
 	}
-	enc := png.Encoder{CompressionLevel: png.BestSpeed}
+	enc := png.Encoder{CompressionLevel: png.BestSpeed, BufferPool: scratch}
 	return enc.Encode(w, img)
 }

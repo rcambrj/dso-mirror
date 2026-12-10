@@ -8,7 +8,7 @@ static u32 run_buffers[2][pixels];
 static u32 *runs = run_buffers[0], *previous = run_buffers[1];
 static unsigned previous_count;
 static u8 packed[run_bytes * 9 / 8 + 64];
-static u32 head[slots], crc_table[256];
+static u32 head[slots], crc_table[4][256];
 static u16 codes[288];
 static u16 length_codes[65];
 static u8 length_bits[65], distance_codes[32];
@@ -140,8 +140,13 @@ static void init_codes(void)
     for (unsigned i = 0; i < 256; i++) {
         u32 c = i;
         for (unsigned j = 0; j < 8; j++) c = (c >> 1) ^ ((0u - (c & 1)) & 0xedb88320u);
-        crc_table[i] = c;
+        crc_table[0][i] = c;
     }
+    for (unsigned j = 1; j < 4; j++)
+        for (unsigned i = 0; i < 256; i++) {
+            u32 c = crc_table[j - 1][i];
+            crc_table[j][i] = (c >> 8) ^ crc_table[0][c & 255];
+        }
 }
 
 static void symbol(unsigned s)
@@ -195,8 +200,10 @@ static void gzip_runs(unsigned n)
     if (nbits) put(0, 8 - nbits);
     u32 crc = ~0u;
     for (unsigned i = 0; i < n; i++) {
-        u32 v = runs[i];
-        for (unsigned j = 0; j < 4; j++, v >>= 8) crc = (crc >> 8) ^ crc_table[(crc ^ v) & 255];
+        /* Gzip checksums the little-endian bytes of each run word. */
+        u32 v = crc ^ runs[i];
+        crc = crc_table[3][v & 255] ^ crc_table[2][(v >> 8) & 255] ^
+              crc_table[1][(v >> 16) & 255] ^ crc_table[0][v >> 24];
     }
     word(~crc);
     word(n * 4);
