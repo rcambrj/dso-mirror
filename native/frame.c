@@ -327,31 +327,43 @@ static inline void add_pair(u32 pair, u32 *repeated, unsigned *count, unsigned *
     }
 }
 
+static inline void add_four(u32 a, u32 b, u32 c, u32 d, u32 *repeated, unsigned *count, unsigned *n)
+{
+    if (!((a ^ *repeated) | (b ^ *repeated) | (c ^ *repeated) | (d ^ *repeated)) && *count <= 65527) {
+        *count += 8;
+    } else {
+        add_pair(a, repeated, count, n);
+        add_pair(b, repeated, count, n);
+        add_pair(c, repeated, count, n);
+        add_pair(d, repeated, count, n);
+    }
+}
+
 static int send_frame(const volatile u32 *fb, const char *tag)
 {
     unsigned n = 0, count = 0;
     u32 repeated = 0;
-    /* Check eight pixels at once on uniform spans. Process the original
+    /* Check sixteen pixels at once on uniform spans. Process the original
        words on a mismatch, without re-reading the live framebuffer. */
-    for (unsigned i = 0; i < pixels / 2; i += 4) {
+    for (unsigned i = 0; i < pixels / 2; i += 8) {
 #ifdef __arm__
         /* LDM loads in register-number order. Pin the outputs to keep
            pixel order on the nonuniform path. */
         register u32 a __asm__("r0"), b __asm__("r1"), c __asm__("r2"), d __asm__("r3");
-        /* ARM LDM issues an incrementing burst for these four aligned words. */
-        __asm__ volatile("ldmia %4, {%0, %1, %2, %3}"
-                         : "=&r"(a), "=&r"(b), "=&r"(c), "=&r"(d)
+        register u32 e __asm__("r4"), f __asm__("r5"), g __asm__("r6"), h __asm__("r7");
+        __asm__ volatile("ldmia %8, {%0, %1, %2, %3, %4, %5, %6, %7}"
+                         : "=&r"(a), "=&r"(b), "=&r"(c), "=&r"(d), "=&r"(e), "=&r"(f), "=&r"(g), "=&r"(h)
                          : "r"(fb + i) : "memory");
 #else
         u32 a = fb[i], b = fb[i+1], c = fb[i+2], d = fb[i+3];
+        u32 e = fb[i+4], f = fb[i+5], g = fb[i+6], h = fb[i+7];
 #endif
-        if (!((a ^ repeated) | (b ^ repeated) | (c ^ repeated) | (d ^ repeated)) && count <= 65527) {
-            count += 8;
+        if (!((a ^ repeated) | (b ^ repeated) | (c ^ repeated) | (d ^ repeated) |
+              (e ^ repeated) | (f ^ repeated) | (g ^ repeated) | (h ^ repeated)) && count <= 65519) {
+            count += 16;
         } else {
-            add_pair(a, &repeated, &count, &n);
-            add_pair(b, &repeated, &count, &n);
-            add_pair(c, &repeated, &count, &n);
-            add_pair(d, &repeated, &count, &n);
+            add_four(a, b, c, d, &repeated, &count, &n);
+            add_four(e, f, g, h, &repeated, &count, &n);
         }
     }
     runs[n++] = count | (repeated << 16);
