@@ -35,7 +35,7 @@ read -r size < "$info/virtual_size" && read -r stride < "$info/stride" &&
 case "$size" in 800,480|800,960) ;; *) fail "unsupported virtual size $size";; esac;
 [ "$stride:$bpp:$pan" = '1600:16:0,0' ] || fail "unsupported stride:bpp:pan $stride:$bpp:$pan";
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/dso-mirror.XXXXXX") || fail 'cannot make temporary directory';
-trap 'rm -f "$tmp/helper" "$tmp/helper.gz"; rmdir "$tmp"' 0;
+trap 'rm -f "$tmp/helper"; rmdir "$tmp"' 0;
 install_native || fail 'cannot unpack native helper';
 
 "$tmp/helper" "$fb" "$tag" "$mode" "$receiver_timeout" || fail 'native capture failed or timed out';

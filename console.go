@@ -74,27 +74,27 @@ func consolePrompt(r *bufio.Reader, afterLogin bool) (string, error) {
 	}
 }
 
-func probeHelperDecoder(ctx context.Context, w io.Writer, source *serialReader, reader *bufio.Reader, tag string) (helperDecoder, error) {
+func checkUUDecode(ctx context.Context, w io.Writer, source *serialReader, reader *bufio.Reader, tag string) error {
 	deadline, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	source.ctx = deadline
-	// Round-trip a known payload rather than assuming any particular applet
-	// syntax is supported by this BusyBox build.
-	marker := tag + " HELPER "
-	cmd := `if dso_probe=$(printf '%s\n' T0s= | base64 -d 2>/dev/null) && [ "$dso_probe" = OK ]; then dso_decoder=B64; ` +
-		`elif dso_probe=$(printf '%s\n' 'begin-base64 600 payload' T0s= '====' | uudecode -o - 2>/dev/null) && [ "$dso_probe" = OK ]; then dso_decoder=UU; else dso_decoder=OCTAL; fi; ` +
-		`printf '\n%s%s\n' ` + shellQuote(marker) + ` "$dso_decoder"; unset dso_probe dso_decoder`
+	marker := tag + " UUDECODE "
+	cmd := `if [ "$(printf '%s\n' 'begin-base64 600 payload' T0s= '====' | uudecode -o - 2>/dev/null)" = OK ]; then ` +
+		`printf '\n%s\n' ` + shellQuote(marker+"OK") + `; else printf '\n%s\n' ` + shellQuote(marker+"ERROR") + `; fi`
 	if err := writeConsole(w, cmd); err != nil {
-		return "", err
+		return err
 	}
 	for {
 		line, err := reader.ReadSlice('\n')
 		if err != nil {
-			return "", err
+			return err
 		}
 		value, ok := strings.CutPrefix(strings.TrimRight(string(line), "\r\n"), marker)
 		if ok {
-			return helperDecoder(value), nil
+			if value == "OK" {
+				return nil
+			}
+			return errors.New("scope must support begin-base64 uploads via uudecode -o -")
 		}
 	}
 }

@@ -37,14 +37,6 @@ func loadNativeHelper(path string) ([]byte, error) {
 	return binary, nil
 }
 
-type helperDecoder string
-
-const (
-	helperOctal  helperDecoder = "OCTAL"
-	helperBase64 helperDecoder = "B64"
-	helperUU     helperDecoder = "UU"
-)
-
 func gzipUpload(data []byte) ([]byte, error) {
 	var zip bytes.Buffer
 	z := gzip.NewWriter(&zip)
@@ -57,67 +49,32 @@ func gzipUpload(data []byte) ([]byte, error) {
 	return zip.Bytes(), nil
 }
 
-func shellDecode(data []byte, decoder helperDecoder) (string, error) {
+func shellUUDecode(data []byte) string {
 	var command strings.Builder
-	switch decoder {
-	case helperBase64:
-		fmt.Fprintf(&command, "printf '%%s\\n' '%s' | base64 -d", base64.StdEncoding.EncodeToString(data))
-	case helperUU:
-		command.WriteString("printf '%s\\n' 'begin-base64 600 payload'")
-		encoded := base64.StdEncoding.EncodeToString(data)
-		for len(encoded) != 0 {
-			n := min(60, len(encoded))
-			fmt.Fprintf(&command, " '%s'", encoded[:n])
-			encoded = encoded[n:]
-		}
-		command.WriteString(" '====' | uudecode -o -")
-	case helperOctal:
-		return shellDecodeOctal(data), nil
-	default:
-		return "", fmt.Errorf("unknown helper decoder %q", decoder)
+	command.WriteString("printf '%s\\n' 'begin-base64 600 payload'")
+	encoded := base64.StdEncoding.EncodeToString(data)
+	for len(encoded) != 0 {
+		n := min(60, len(encoded))
+		fmt.Fprintf(&command, " '%s'", encoded[:n])
+		encoded = encoded[n:]
 	}
-	return command.String(), nil
-}
-
-func shellDecodeOctal(data []byte) string {
-	var command strings.Builder
-	command.WriteString("printf '%b' '")
-	for _, b := range data {
-		fmt.Fprintf(&command, `\0%03o`, b)
-	}
-	command.WriteByte('\'')
+	command.WriteString(" '====' | uudecode -o -")
 	return command.String()
 }
 
-func embedNativeHelper(binary []byte, script string, decoder helperDecoder) (string, error) {
-	if decoder == helperOctal {
-		zip, err := gzipUpload(binary)
-		if err != nil {
-			return "", err
-		}
-		return "install_native() {\n  " + shellDecodeOctal(zip) +
-			` > "$tmp/helper.gz" && gzip -dc "$tmp/helper.gz" > "$tmp/helper" && chmod 700 "$tmp/helper";` + "\n};\n" + script, nil
-	}
-	decode, err := shellDecode(binary, decoder)
-	if err != nil {
-		return "", err
-	}
-	script = "install_native() {\n  " + decode +
+func embedNativeHelper(binary []byte, script string) (string, error) {
+	script = "install_native() {\n  " + shellUUDecode(binary) +
 		` > "$tmp/helper" && chmod 700 "$tmp/helper";` + "\n};\n" + script
 	zip, err := gzipUpload([]byte(script))
 	if err != nil {
 		return "", err
 	}
-	return packedStreamer(zip, decoder)
+	return packedStreamer(zip), nil
 }
 
-func packedStreamer(zip []byte, decoder helperDecoder) (string, error) {
-	decode, err := shellDecode(zip, decoder)
-	if err != nil {
-		return "", err
-	}
+func packedStreamer(zip []byte) string {
 	// gzip can emit text before detecting a corrupt archive. Run the script
 	// only after gzip has successfully checked the complete stream.
-	return "script=$(" + decode + ` | gzip -dc) || { printf '\n%s ERROR cannot unpack streamer\n' "$1"; exit 1; };` +
-		"\n" + `exec sh -c "$script" "$0" "$@"`, nil
+	return "script=$(" + shellUUDecode(zip) + ` | gzip -dc) || { printf '\n%s ERROR cannot unpack streamer\n' "$1"; exit 1; };` +
+		"\n" + `exec sh -c "$script" "$0" "$@"`
 }

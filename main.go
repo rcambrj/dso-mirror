@@ -142,11 +142,10 @@ func capture(ctx context.Context, portName, user string, snapshot bool, receiver
 	// 80 random bits keep sessions distinct without repeating a long tag on the wire.
 	tag := "DSO-" + rand.Text()[:16]
 	start := time.Now()
-	decoder, err := probeHelperDecoder(ctx, port, source, reader, tag)
-	if err != nil {
-		return fmt.Errorf("probe scope helper decoder: %w", err)
+	if err := checkUUDecode(ctx, port, source, reader, tag); err != nil {
+		return fmt.Errorf("check scope uudecode: %w", err)
 	}
-	script, err := embedNativeHelper(helper, scopeScript, decoder)
+	script, err := embedNativeHelper(helper, scopeScript)
 	if err != nil {
 		return err
 	}
@@ -184,7 +183,6 @@ func capture(ctx context.Context, portName, user string, snapshot bool, receiver
 	if timing != nil {
 		stream := time.Since(streamStart).Seconds()
 		fmt.Printf("Console %.3fs; upload %.3fs; stream %.3fs (%.2f frames/s), %d serial bytes read\n", start.Sub(openStart).Seconds(), streamStart.Sub(start).Seconds(), stream, float64(n)/stream, source.bytes-streamBytes)
-		fmt.Printf("Native helper upload encoding: %s\n", decoder)
 		if !ready.IsZero() {
 			fmt.Printf("Launch to READY %.3fs\n", ready.Sub(streamStart).Seconds())
 		}

@@ -28,17 +28,16 @@ func (w shellInput) Write(p []byte) (int, error) {
 
 func TestScopeCommandToPNG(t *testing.T) {
 	helper := buildHostHelper(t)
-	t.Run("snapshot", func(t *testing.T) { testScopeCommand(t, true, helper, "") })
-	t.Run("live_receiver_timeout", func(t *testing.T) { testScopeCommand(t, false, helper, "") })
-	t.Run("octal_upload", func(t *testing.T) { testScopeCommand(t, true, helper, helperOctal) })
+	t.Run("snapshot", func(t *testing.T) { testScopeCommand(t, true, helper) })
+	t.Run("live_receiver_timeout", func(t *testing.T) { testScopeCommand(t, false, helper) })
 }
 
-func testScopeCommand(t *testing.T, oneShot bool, helper []byte, decoder helperDecoder) {
+func testScopeCommand(t *testing.T, oneShot bool, helper []byte) {
 	wantFrames, wantRequests := 3, 6
 	if oneShot {
 		wantFrames, wantRequests = 1, 1
 	}
-	apps := []string{"sh", "gzip", "mktemp", "sleep"}
+	apps := []string{"sh", "gzip", "mktemp", "sleep", "uudecode"}
 	for _, app := range apps {
 		if _, err := exec.LookPath(app); err != nil {
 			t.Skipf("%s is needed for the shell integration test; use nix develop", app)
@@ -71,6 +70,7 @@ func testScopeCommand(t *testing.T, oneShot bool, helper []byte, decoder helperD
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	shell := exec.CommandContext(ctx, "sh", "-s")
+	shell.Dir = dir
 	in, err := shell.StdinPipe()
 	if err != nil {
 		t.Fatal(err)
@@ -86,13 +86,10 @@ func testScopeCommand(t *testing.T, oneShot bool, helper []byte, decoder helperD
 	defer func() { cancel(); _ = shell.Wait() }()
 	source := &serialReader{port: out}
 	reader := bufio.NewReader(source)
-	if decoder == "" {
-		decoder, err = probeHelperDecoder(ctx, shellInput{in}, source, reader, tag)
-		if err != nil {
-			t.Fatal(err)
-		}
+	if err := checkUUDecode(ctx, shellInput{in}, source, reader, tag); err != nil {
+		t.Fatalf("%v; run the integration test with nix develop", err)
 	}
-	script, err := embedNativeHelper(helper, scopeScript, decoder)
+	script, err := embedNativeHelper(helper, scopeScript)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,19 +225,19 @@ func TestRejectTruncatedFrame(t *testing.T) {
 }
 
 func TestPackedStreamerRejectsCorruptArchive(t *testing.T) {
-	if _, err := exec.LookPath("gzip"); err != nil {
-		t.Skip("gzip is needed for the shell integration test")
+	for _, app := range []string{"gzip", "uudecode"} {
+		if _, err := exec.LookPath(app); err != nil {
+			t.Skipf("%s is needed for the shell integration test; use nix develop", app)
+		}
 	}
 	zipped, err := gzipUpload([]byte("printf 'should not execute\\n'\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	zipped[len(zipped)-8] ^= 1 // corrupt the gzip CRC, leaving the script intact
-	script, err := packedStreamer(zipped, helperOctal)
-	if err != nil {
-		t.Fatal(err)
-	}
-	out, err := exec.Command("sh", "-c", script, "dso-mirror", "DSO-TEST").CombinedOutput()
+	cmd := exec.Command("sh", "-c", packedStreamer(zipped), "dso-mirror", "DSO-TEST")
+	cmd.Dir = t.TempDir()
+	out, err := cmd.CombinedOutput()
 	if err == nil || !bytes.Contains(out, []byte("DSO-TEST ERROR cannot unpack streamer\n")) || bytes.Contains(out, []byte("should not execute")) {
 		t.Fatalf("corrupt upload: %q, %v", out, err)
 	}

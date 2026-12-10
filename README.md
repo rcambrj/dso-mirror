@@ -1,6 +1,6 @@
 # Hantek DSO2000 USB screen capture
 
-`dso-mirror` is a Go CLI that mirrors the front-panel display of a Hantek DSO2000-series oscilloscope in a browser and can save a single PNG on demand. It requires the already-installed USB console mod, which exposes a shell over CDC-ACM.
+`dso-mirror` mirrors the front-panel display of a Hantek DSO2D15 in a browser and can save a single PNG on demand. It supports the existing DSO2D15 firmware setup with the USB console mod exposing a shell over CDC-ACM and `uudecode -o -` accepting `begin-base64` input.
 
 ## Build and run
 
@@ -82,7 +82,7 @@ With change-driven capture, a 10-second live run delivered **94 frames** and ski
 
 ## How it works
 
-The host uploads the streamer and `frame-arm` for each session. It probes for `base64 -d` and `uudecode -o -` for compact uploads, with octal escapes as a fallback. The helper maps `/dev/fb0` once per session and encodes each requested frame as lossless RGB565 runs compressed with fixed-Huffman gzip, inspired by [dsomod's live-screen compression](https://raw.githubusercontent.com/smhgzll/hantek_dso2000_custom_firmware/main/workspace/custom_fw/src/dsomod/web.c). The streamer checks for an 800 × 480 little-endian RGB565 display with 1600-byte rows and no panning. The helper bounds the wait for each request and writes frame markers and wrapped base64 directly to the USB console, with a deadline even if a write stalls. The shell removes the temporary helper when the streamer exits. Rebuild both binaries together when updating the capture protocol.
+The host verifies `uudecode -o -` with a small `begin-base64` payload, then uploads the streamer and `frame-arm` for the session using that format. The helper maps `/dev/fb0` once per session and encodes each requested frame as lossless RGB565 runs compressed with fixed-Huffman gzip, inspired by [dsomod's live-screen compression](https://raw.githubusercontent.com/smhgzll/hantek_dso2000_custom_firmware/main/workspace/custom_fw/src/dsomod/web.c). The streamer checks for an 800 × 480 little-endian RGB565 display with 1600-byte rows and no panning. The helper bounds the wait for each request and writes frame markers and wrapped base64 directly to the USB console, with a deadline even if a write stalls. The shell removes the temporary helper when the streamer exits. Rebuild both binaries together when updating the capture protocol.
 
 There are no scope-side files to install and no startup changes. The CLI requests one frame at a time. If the CLI quits or stops responding, the streamer waits at most `-receiver-timeout` seconds (default `5`) for its next request. The same timeout caps a stalled frame transfer; raise it if your connection needs longer per frame. After interrupting capture, allow that timeout before reconnecting. In web mode the CLI is the receiver, so closing the browser tab does not stop capture. If the console remains stuck, reboot the scope. See [AGENTS.md](AGENTS.md) for the device rules.
 
