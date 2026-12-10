@@ -15,21 +15,20 @@
 <script>
   const screenImage = document.querySelector('#screen');
   const statusText = document.querySelector('#status');
-  let etag, imageURL;
+  let seq = 0;
+  let imageURL;
   let fpsSample;
 
   async function poll() {
     try {
-      const headers = etag ? { 'If-None-Match': etag } : {};
-      const response = await fetch('frame.png', { cache: 'no-store', headers });
+      const response = await fetch(`frame.png?after=${seq}`, { cache: 'no-store' });
       if (response.status === 200) {
         const next = URL.createObjectURL(await response.blob());
         screenImage.src = next;
         screenImage.hidden = false;
         if (imageURL) URL.revokeObjectURL(imageURL);
         imageURL = next;
-        etag = response.headers.get('ETag');
-      } else if (response.status !== 204 && response.status !== 304) {
+      } else if (response.status !== 204) {
         throw new Error('Frame request failed');
       }
       const state = response.headers.get('X-Capture-State');
@@ -37,8 +36,8 @@
         statusText.textContent = 'Capture stopped with an error';
         return;
       }
-      // Sample the delivered-frame sequence, including on 304 responses.
-      const seq = Number(response.headers.get('X-Frame-Number'));
+      // Sample the delivered-frame sequence, including during idle periods.
+      seq = Number(response.headers.get('X-Frame-Number'));
       const now = performance.now();
       if (!seq) {
         fpsSample = undefined;
@@ -52,12 +51,13 @@
         fpsSample = { seq, time: now };
       }
     } catch (error) {
+      seq = 0;
       fpsSample = undefined;
       statusText.textContent = 'Viewer disconnected. Check the CLI output. Retrying…';
       setTimeout(poll, 1000);
       return;
     }
-    setTimeout(poll, 100);
+    poll();
   }
   poll();
 </script>

@@ -26,7 +26,7 @@ If the streamer doesn't start within three seconds of launch, the CLI reports th
 ./dso-mirror -port /dev/cu.usbmodem21201
 ```
 
-Open <http://127.0.0.1:37620/>. The viewer shows the latest available frame as it arrives, without writing PNGs to disk. The latest image is also available directly at `/frame.png` (HTTP 204 until the first frame).
+Open <http://127.0.0.1:37620/>. The browser waits for the next published frame via HTTP long polling and displays the newest available image, without writing PNGs to disk. A request returns after 1.5 seconds if nothing changes. The latest image is also available immediately at `/frame.png` (HTTP 204 until the first frame).
 
 Use `-listen 127.0.0.1:8081` to choose another port. The viewer uses plain HTTP without authentication; keep it on loopback unless you intend to share the scope display on a trusted network.
 
@@ -54,7 +54,7 @@ Use `-stats` for startup times, delivered FPS, skipped snapshots, serial bytes a
 ./dso-mirror -port /dev/cu.usbmodem21201 -stats
 ```
 
-An eight-frame DSO2D15 web benchmark with a live trace measured **1.41 fps** and **617 ms** mean request-to-reply with the native encoder, versus **0.86 fps** and **1,111 ms** with the former shell encoder. Publishing each PNG took about **6 ms**. The browser polls 100 ms after each completed request; browser polling, decode, and paint aren't included in CLI stats.
+An eight-frame DSO2D15 web benchmark with a live trace measured **1.41 fps** and **617 ms** mean request-to-reply with the native encoder, versus **0.86 fps** and **1,111 ms** with the former shell encoder. Publishing each PNG took about **6 ms**. Browser delivery, decode, and paint aren't included in CLI stats.
 
 Matching whole RGB565 runs and precomputing the fixed-Huffman codes reduced mean request-to-reply from **600 to 575 ms** in a pair of 12-frame DSO2D15 file captures. Stream throughput rose from **1.51 to 1.57 fps**, and upload stayed near **3.31 s**. The live trace varied between runs; synthetic round-trip tests still reconstruct the original pixels exactly.
 

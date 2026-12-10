@@ -19,12 +19,16 @@ import (
 //go:embed viewer.html
 var viewerHTML string
 
+// Leave time to send the response within the server's write timeout.
+const frameWait = 1500 * time.Millisecond
+
 type viewer struct {
-	mu    sync.RWMutex
-	image []byte
-	etag  string
-	seq   int
-	state string
+	mu      sync.Mutex
+	image   []byte
+	etag    string
+	seq     int
+	state   string
+	changed chan struct{}
 }
 
 func (v *viewer) publish(seq int, raw []byte, swap bool) error {
@@ -35,8 +39,66 @@ func (v *viewer) publish(seq int, raw []byte, swap bool) error {
 	etag := fmt.Sprintf(`"%x"`, sha256.Sum256(image.Bytes()))
 	v.mu.Lock()
 	v.image, v.etag, v.seq = image.Bytes(), etag, seq
+	v.notifyLocked()
 	v.mu.Unlock()
 	return nil
+}
+
+func (v *viewer) notifyLocked() {
+	if v.changed != nil {
+		close(v.changed)
+		v.changed = nil
+	}
+}
+
+func (v *viewer) fail() {
+	v.mu.Lock()
+	v.state = "failed"
+	v.notifyLocked()
+	v.mu.Unlock()
+}
+
+func (v *viewer) serveFrame(w http.ResponseWriter, r *http.Request) {
+	after := -1 // A plain snapshot request never waits.
+	if value := r.URL.Query().Get("after"); value != "" {
+		var err error
+		after, err = strconv.Atoi(value)
+		if err != nil || after < 0 {
+			http.Error(w, "invalid frame number", http.StatusBadRequest)
+			return
+		}
+	}
+	v.mu.Lock()
+	if after == v.seq && v.state == "capturing" {
+		if v.changed == nil {
+			v.changed = make(chan struct{})
+		}
+		changed := v.changed
+		v.mu.Unlock()
+		timer := time.NewTimer(frameWait)
+		defer timer.Stop()
+		select {
+		case <-changed:
+		case <-timer.C:
+		case <-r.Context().Done():
+			return
+		}
+		v.mu.Lock()
+	}
+	image, etag, seq, state := v.image, v.etag, v.seq, v.state
+	v.mu.Unlock()
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Capture-State", state)
+	if after >= 0 || image != nil {
+		w.Header().Set("X-Frame-Number", strconv.Itoa(seq))
+	}
+	if image == nil || after == seq {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("ETag", etag)
+	http.ServeContent(w, r, "frame.png", time.Time{}, bytes.NewReader(image))
 }
 
 func (v *viewer) handler() http.Handler {
@@ -46,21 +108,7 @@ func (v *viewer) handler() http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		http.ServeContent(w, r, "", time.Time{}, strings.NewReader(viewerHTML))
 	})
-	mux.HandleFunc("GET /frame.png", func(w http.ResponseWriter, r *http.Request) {
-		v.mu.RLock()
-		image, etag, seq, state := v.image, v.etag, v.seq, v.state
-		v.mu.RUnlock()
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Capture-State", state)
-		if image == nil {
-			w.WriteHeader(http.StatusNoContent)
-			return
-		}
-		w.Header().Set("Content-Type", "image/png")
-		w.Header().Set("ETag", etag)
-		w.Header().Set("X-Frame-Number", strconv.Itoa(seq))
-		http.ServeContent(w, r, "frame.png", time.Time{}, bytes.NewReader(image))
-	})
+	mux.HandleFunc("GET /frame.png", v.serveFrame)
 	return mux
 }
 
@@ -85,11 +133,11 @@ func serveViewer(ctx context.Context, address string, swap bool, capture func(co
 	}()
 	fmt.Printf("Web viewer: http://%s/\n", listener.Addr())
 	captureErr := capture(ctx, func(seq int, raw []byte) error { return v.publish(seq, raw, swap) })
+	if captureErr != nil {
+		v.fail()
+	}
 	v.mu.Lock()
 	haveFrame := v.image != nil
-	if captureErr != nil {
-		v.state = "failed"
-	}
 	v.mu.Unlock()
 	if captureErr != nil && haveFrame && ctx.Err() == nil {
 		fmt.Fprintf(os.Stderr, "Capture stopped: %v\n", captureErr)

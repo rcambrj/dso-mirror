@@ -14,7 +14,7 @@ You are permitted to execute as `root` on any hantek dso2000 series device
 - Support only the existing DSO2D15 firmware with the installed USB console mod. Verify that `uudecode -o -` accepts `begin-base64` before uploading. Keep upload lines below the BusyBox line-editor limit, counting shell quoting and the terminator, and wait for an acknowledgement before sending the next line.
 - The native encoder is the only capture method. Build `frame-arm` for ARMv5TE soft-float beside `dso-mirror` and upload it only for the current capture. Keep the helper in the streamer's temporary directory; it writes base64 directly to the console.
 - Keep the browser viewer read-only and host-side. Default to `127.0.0.1:37620` and do not write live frames to disk. `-snapshot PATH` uses the same USB capture to save one PNG and exit. For a viewer smoke test, check that `/frame.png` returns an 800 × 480 PNG.
-- When comparing viewer throughput, benchmark with `-stats`. CLI timings stop at server-side publish; browser polling, decode, and paint are separate.
+- When comparing viewer throughput, benchmark with `-stats`. CLI timings stop at server-side publish; browser delivery, decode, and paint are separate. The browser long-polls for changes; plain `/frame.png` requests return immediately.
 
 ## Development tooling
 
