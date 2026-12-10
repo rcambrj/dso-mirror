@@ -185,7 +185,7 @@ func capture(ctx context.Context, portName, user string, frames, seconds, receiv
 	n, err := receive(reader, tag, frames, func() {
 		ready = time.Now()
 		if seconds > 0 {
-			streamCtx, cancelStream = context.WithTimeout(ctx, time.Duration(seconds+2)*time.Second)
+			streamCtx, cancelStream = context.WithTimeout(ctx, time.Duration(seconds+receiverTimeout+2)*time.Second)
 		}
 		cancelStartup()
 	}, func(n int) error {

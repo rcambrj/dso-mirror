@@ -16,6 +16,10 @@ Keep `frame-arm` beside `dso-mirror`. Both browser and PNG capture use it automa
 
 Capture runs until you press Ctrl+C by default. Set `-frames N` or `-seconds N` to stop automatically; `0` disables either limit. Each file-mode run writes numbered PNGs to its own directory under `captures/` (change the parent with `-out`). If the colors are reversed compared with the scope, pass `-swap-rb=false`.
 
+Both modes capture the first image, then deliver a new frame only when the pixels differ from the last delivered image. The scope acknowledges unchanged snapshots without compressing or sending an image. There is no fixed FPS cap. `-frames N` counts delivered images, so use `-seconds` to bound a capture of a static display.
+
+At the `-seconds` cutoff, the scope stops accepting requests and finishes any frame already in progress, subject to `-receiver-timeout`.
+
 If the streamer doesn't start within three seconds of launch, the CLI reports the last console output as `console tail`. Include that text when reporting a startup failure. If the shell is waiting at a continuation prompt (`> `), return it to its main prompt or reboot the scope before retrying.
 
 ## Browser viewer
@@ -30,7 +34,7 @@ Use `-listen 127.0.0.1:8081` to choose another port. The viewer uses plain HTTP 
 
 ## Capture performance
 
-Use `-stats` for startup times, stream FPS, serial bytes and mean per-frame timing (request-to-reply, base64 decode, inflate and run expansion, and output). After the one-frame smoke test, benchmark the viewer with:
+Use `-stats` for startup times, delivered FPS, skipped snapshots, serial bytes and mean per-frame timing (request-to-reply, base64 decode, inflate and run expansion, and output). After the one-frame smoke test, benchmark viewer throughput with:
 
 ```sh
 ./dso-mirror -port /dev/cu.usbmodem21201 -web -stats -frames 8 -seconds 30
@@ -60,11 +64,13 @@ Doubling each ARM framebuffer load from eight to sixteen RGB565 pixels raised US
 
 Overlapping host PNG output with the next USB frame raised throughput from **10.73 to 11.61 fps** in 60-frame captures. Request-to-reply stayed near **75 ms**, and both runs transferred about **1.07 MB**. Output stays in order, and capture waits for the final PNG before reporting completion.
 
+With change-driven capture, a 10-second live run delivered **94 frames** and skipped **63 identical snapshots** on the scope. Only the delivered frames carried image data over USB.
+
 ## How it works
 
 The host uploads the streamer and `frame-arm` for each session. It probes for `base64 -d` and `uudecode -o -` for compact uploads, with octal escapes as a fallback. The helper maps `/dev/fb0` once per session and encodes each requested frame as lossless RGB565 runs compressed with fixed-Huffman gzip, inspired by [dsomod's live-screen compression](https://raw.githubusercontent.com/smhgzll/hantek_dso2000_custom_firmware/main/workspace/custom_fw/src/dsomod/web.c). The streamer checks for an 800 × 480 little-endian RGB565 display with 1600-byte rows and no panning. The helper bounds the wait for each request and writes frame markers and wrapped base64 directly to the USB console, with a deadline even if a write stalls. The shell removes the temporary helper when the streamer exits. Rebuild both binaries together when updating the capture protocol.
 
-There are no scope-side files to install and no startup changes. The CLI requests one frame at a time. If the CLI quits or stops responding, the streamer returns to the shell after `-receiver-timeout` seconds (default `5`), or sooner if the overall `-seconds` limit expires. The same timeout caps a stalled frame transfer; raise it if your connection needs longer per frame. After interrupting capture, allow that timeout before reconnecting. In web mode the CLI is the receiver, so closing the browser tab does not stop capture. If the console remains stuck, reboot the scope. See [AGENTS.md](AGENTS.md) for the device rules.
+There are no scope-side files to install and no startup changes. The CLI requests one frame at a time. If the CLI quits or stops responding, the streamer waits at most `-receiver-timeout` seconds (default `5`) for its next request, or less if the `-seconds` cutoff comes first. The same timeout caps a stalled frame transfer; raise it if your connection needs longer per frame. After interrupting capture, allow that timeout before reconnecting. In web mode the CLI is the receiver, so closing the browser tab does not stop capture. If the console remains stuck, reboot the scope. See [AGENTS.md](AGENTS.md) for the device rules.
 
 ## Verification
 

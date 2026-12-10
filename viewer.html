@@ -37,7 +37,7 @@
         statusText.textContent = state === 'complete' ? 'Capture complete' : 'Capture stopped with an error';
         return;
       }
-      // The sequence advances even when unchanged pixels get a 304 response.
+      // Sample the delivered-frame sequence, including on 304 responses.
       const seq = Number(response.headers.get('X-Frame-Number'));
       const now = performance.now();
       if (!seq) {

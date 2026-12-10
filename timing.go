@@ -6,11 +6,12 @@ import (
 )
 
 type frameTiming struct {
-	count                         int
+	count, unchanged              int
 	reply, armor, inflate, output time.Duration
 }
 
 func (t *frameTiming) report() {
+	fmt.Printf("Unchanged snapshots skipped on scope: %d\n", t.unchanged)
 	if t.count == 0 {
 		return
 	}

@@ -67,7 +67,7 @@ func TestNativeRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			header, trailer := []byte("\nTEST READY\n\nTEST RLE 768000 B64\n"), []byte("\nTEST END\n\nTEST DONE 1\n")
+			header, trailer := []byte("\nTEST READY 2\n\nTEST RLE 768000 B64\n"), []byte("\nTEST END\n\nTEST DONE 1\n")
 			if !bytes.HasPrefix(wire, header) || !bytes.HasSuffix(wire, trailer) {
 				t.Fatal("missing frame markers")
 			}

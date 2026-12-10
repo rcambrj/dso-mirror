@@ -58,8 +58,11 @@ func testScopeCommand(t *testing.T, limit, seconds, wantFrames int, stopRequesti
 	// BGR byte order on the wire becomes a yellow pixel on the panel.
 	binary.LittleEndian.PutUint16(raw[:2], 0x07ff)
 	fb := write("scope's fake framebuffer", raw)
-	changed := bytes.Clone(raw)
-	changed[len(changed)-1] = 0xff
+	snapshot := func(n int) []byte {
+		data := bytes.Clone(raw)
+		data[len(data)-1] = byte((n - 1) % 2)
+		return data
+	}
 	tag := "DSO-TEST"
 	cmd := scopeCommand(tag, limit, seconds, 1, fb, dir)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
@@ -111,24 +114,20 @@ func testScopeCommand(t *testing.T, limit, seconds, wantFrames int, stopRequesti
 	timing := &frameTiming{}
 	n, err := receive(wire, tag, limit, func() {}, func(n int) error {
 		requests++
-		if (stopRequesting || seconds > 0) && n == wantFrames+1 {
+		if (stopRequesting || seconds > 0) && n == 2*wantFrames {
 			// Simulate a vanished receiver without closing the console's stdin.
 			return nil
 		}
-		if n == 3 {
-			// Change the next snapshot at the request boundary. PNG output
-			// for frame 2 may still be running.
-			if err := os.WriteFile(fb, changed, 0600); err != nil {
+		if n > 1 && n%2 == 1 {
+			// Even requests see the previous image. Change a single pixel
+			// on odd requests, including a return to the original image.
+			if err := os.WriteFile(fb, snapshot((n+1)/2), 0600); err != nil {
 				return err
 			}
 		}
 		return requestFrame(ctx, shellInput{in}, tag, n)
 	}, func(n int, data []byte) error {
-		want := raw
-		if n >= 3 {
-			want = changed
-		}
-		if !bytes.Equal(data, want) {
+		if !bytes.Equal(data, snapshot(n)) {
 			return fmt.Errorf("frame payload differs from framebuffer")
 		}
 		return savePNG(dir, n, data, true)
@@ -140,11 +139,15 @@ func testScopeCommand(t *testing.T, limit, seconds, wantFrames int, stopRequesti
 	} else if err != nil {
 		t.Fatalf("capture: %v", err)
 	}
-	if n != wantFrames || requests < n || requests > n+1 || (limit > 0 && requests != limit) || (stopRequesting && requests != n+1) {
+	wantRequests := 2*wantFrames - 1
+	if limit == 0 {
+		wantRequests++
+	}
+	if n != wantFrames || requests != wantRequests {
 		t.Fatalf("received %d frames after %d requests: %v", n, requests, err)
 	}
-	if timing.count != n {
-		t.Fatalf("timed %d frames, want %d", timing.count, n)
+	if timing.count != n || timing.unchanged != n-1 {
+		t.Fatalf("timed %d frames and skipped %d duplicates, want %d and %d", timing.count, timing.unchanged, n, n-1)
 	}
 	if got := strings.Count(transcript.String(), "\n"+tag+" RLE "); got != wantFrames {
 		t.Fatalf("received %d full-frame markers, want %d", got, wantFrames)
@@ -184,7 +187,7 @@ func TestReceiveOverlapsOutputAndStopsOnFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	frame := "TEST RLE 768000 B64\n" + base64.StdEncoding.EncodeToString(packed) + "\nTEST END\n"
-	wire := "TEST READY\n" + frame + frame + "TEST DONE 2\n"
+	wire := "TEST READY 2\n" + frame + frame + "TEST DONE 2\n"
 	requested := make(chan struct{})
 	outputErr := errors.New("test output failure")
 	requests := 0
@@ -211,7 +214,7 @@ func TestReceiveOverlapsOutputAndStopsOnFailure(t *testing.T) {
 }
 
 func TestRejectTruncatedFrame(t *testing.T) {
-	wire := "TEST READY\nTEST RLE 768000 B64\nAAAA\nTEST END\nTEST DONE 1\n"
+	wire := "TEST READY 2\nTEST RLE 768000 B64\nAAAA\nTEST END\nTEST DONE 1\n"
 	n, err := receive(strings.NewReader(wire), "TEST", 1, func() {}, func(int) error { return nil }, func(int, []byte) error {
 		t.Fatal("truncated frame reached the PNG writer")
 		return nil

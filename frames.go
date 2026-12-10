@@ -38,7 +38,7 @@ func receive(r io.Reader, tag string, limit int, onReady func(), request func(in
 	var payload []byte
 	ready, requested := false, false
 	var consoleTail string
-	n := 0
+	n, seq := 0, 0
 	var sent time.Time
 	// At most one frame is being published while the next travels over USB.
 	// Reap it before starting another publish and before returning, even on a
@@ -68,8 +68,9 @@ func receive(r io.Reader, tag string, limit int, onReady func(), request func(in
 		if timing != nil {
 			sent = time.Now()
 		}
-		if err := request(n + 1); err != nil {
-			return fmt.Errorf("request frame %d: %w", n+1, err)
+		seq++
+		if err := request(seq); err != nil {
+			return fmt.Errorf("request snapshot %d: %w", seq, err)
 		}
 		requested = true
 		return nil
@@ -116,9 +117,19 @@ func receive(r io.Reader, tag string, limit int, onReady func(), request func(in
 			switch {
 			case strings.HasPrefix(marker, "ERROR "):
 				return saved, fmt.Errorf("scope: %s", strings.TrimPrefix(marker, "ERROR "))
-			case marker == "READY" && !ready:
+			case marker == "READY 2" && !ready:
 				ready = true
 				onReady()
+				if err := requestNext(); err != nil {
+					return saved, err
+				}
+			case marker == "SAME" && requested && n > 0:
+				if timing != nil {
+					timing.unchanged++
+				}
+				if err := waitOutput(); err != nil {
+					return saved, err
+				}
 				if err := requestNext(); err != nil {
 					return saved, err
 				}

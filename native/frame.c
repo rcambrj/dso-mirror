@@ -4,7 +4,9 @@ typedef unsigned short u16;
 typedef unsigned int u32;
 enum { pixels = 800 * 480, run_bytes = pixels * 4, slots = 8192 };
 
-static u32 runs[pixels];
+static u32 run_buffers[2][pixels];
+static u32 *runs = run_buffers[0], *previous = run_buffers[1];
+static unsigned previous_count;
 static u8 packed[run_bytes * 9 / 8 + 64];
 static u32 head[slots], crc_table[256];
 static u16 codes[288];
@@ -339,7 +341,7 @@ static inline void add_four(u32 a, u32 b, u32 c, u32 d, u32 *repeated, unsigned 
     }
 }
 
-static int send_frame(const volatile u32 *fb, const char *tag)
+static int send_frame(const volatile u32 *fb, const char *tag, unsigned *sent)
 {
     unsigned n = 0, count = 0;
     u32 repeated = 0;
@@ -367,9 +369,22 @@ static int send_frame(const volatile u32 *fb, const char *tag)
         }
     }
     runs[n++] = count | (repeated << 16);
+    /* The run encoding is deterministic, including splits at 65535.
+       Compare exactly before gzip or base64; no hash collisions. */
+    if (n == previous_count) {
+        unsigned i = 0;
+        while (i < n && runs[i] == previous[i]) i++;
+        if (i == n) return marker(tag, " SAME\n", 6);
+    }
     gzip_runs(n);
     static const char header[] = " RLE 768000 B64\n", end[] = " END\n";
-    return marker(tag, header, sizeof header - 1) || send_base64() || marker(tag, end, sizeof end - 1);
+    if (marker(tag, header, sizeof header - 1) || send_base64() || marker(tag, end, sizeof end - 1)) return 1;
+    u32 *tmp = previous;
+    previous = runs;
+    runs = tmp;
+    previous_count = n;
+    ++*sent;
+    return 0;
 }
 
 int frame_main(int argc, char **argv)
@@ -383,24 +398,24 @@ int frame_main(int argc, char **argv)
     const volatile u32 *fb = map_frame(argv[1]);
     if (!fb) return 1;
     init_codes();
-    unsigned end = now_ms() + seconds * 1000, sent = 0;
-    if (marker(tag, " READY\n", 7) || arm_timeout(0)) return 1;
+    unsigned end = now_ms() + seconds * 1000, sent = 0, seq = 0;
+    if (marker(tag, " READY 2\n", 9) || arm_timeout(0)) return 1;
     while (!frames || sent < frames) {
         unsigned left = seconds ? remaining(end, now_ms()) : timeout * 1000;
         if (!left) break;
         unsigned wait = left < timeout * 1000 ? left : timeout * 1000;
         if (arm_timeout(wait + 100)) return 1;
-        int request = await_request(tag, sent + 1, wait);
+        int request = await_request(tag, ++seq, wait);
         if (!request && seconds && wait == left) break;
         if (request <= 0) {
             static const char error[] = " ERROR receiver did not request the next frame\n";
             return arm_timeout(1000) || marker(tag, error, sizeof error - 1);
         }
-        left = seconds ? remaining(end, now_ms()) : timeout * 1000;
-        if (!left) break;
-        if (arm_timeout(left < timeout * 1000 ? left : timeout * 1000) ||
-            send_frame(fb, tag) || arm_timeout(0)) return 1;
-        sent++;
+        if (seconds && !remaining(end, now_ms())) break;
+        /* Finish a frame accepted before the session cutoff, without
+           allowing a stalled transfer to extend the session indefinitely. */
+        if (arm_timeout(timeout * 1000) ||
+            send_frame(fb, tag, &sent) || arm_timeout(0)) return 1;
     }
     char done[17] = " DONE ";
     unsigned len = 6 + decimal(done + 6, sent);
