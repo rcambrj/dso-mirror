@@ -72,15 +72,21 @@ func shellDecode(data []byte, decoder helperDecoder) (string, error) {
 		}
 		command.WriteString(" '====' | uudecode -o -")
 	case helperOctal:
-		command.WriteString("printf '%b' '")
-		for _, b := range data {
-			fmt.Fprintf(&command, `\0%03o`, b)
-		}
-		command.WriteByte('\'')
+		return shellDecodeOctal(data), nil
 	default:
 		return "", fmt.Errorf("unknown helper decoder %q", decoder)
 	}
 	return command.String(), nil
+}
+
+func shellDecodeOctal(data []byte) string {
+	var command strings.Builder
+	command.WriteString("printf '%b' '")
+	for _, b := range data {
+		fmt.Fprintf(&command, `\0%03o`, b)
+	}
+	command.WriteByte('\'')
+	return command.String()
 }
 
 func embedNativeHelper(binary []byte, script string, decoder helperDecoder) (string, error) {
@@ -89,11 +95,7 @@ func embedNativeHelper(binary []byte, script string, decoder helperDecoder) (str
 		if err != nil {
 			return "", err
 		}
-		decode, err := shellDecode(zip, decoder)
-		if err != nil {
-			return "", err
-		}
-		return "install_native() {\n  " + decode +
+		return "install_native() {\n  " + shellDecodeOctal(zip) +
 			` > "$tmp/helper.gz" && gzip -dc "$tmp/helper.gz" > "$tmp/helper" && chmod 700 "$tmp/helper";` + "\n};\n" + script, nil
 	}
 	decode, err := shellDecode(binary, decoder)

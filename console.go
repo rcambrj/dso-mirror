@@ -53,11 +53,12 @@ func consolePrompt(r *bufio.Reader, afterLogin bool) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		if b == '\r' || b == '\n' || len(line) == cap(line) {
-			line = line[:0]
-		}
 		if b == '\r' || b == '\n' {
+			line = line[:0]
 			continue
+		}
+		if len(line) == cap(line) {
+			line = line[:0]
 		}
 		line = append(line, b)
 		switch {

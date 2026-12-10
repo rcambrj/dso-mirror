@@ -218,10 +218,8 @@ static int marker(const char *tag, const char *suffix, unsigned suffix_len)
     u8 line[128];
     unsigned n = 0;
     line[n++] = '\n';
-    for (unsigned i = 0; tag[i]; i++) {
-        if (i == 64) return 1;
-        line[n++] = tag[i];
-    }
+    /* frame_main has already checked the tag length. */
+    for (unsigned i = 0; tag[i]; i++) line[n++] = tag[i];
     for (unsigned i = 0; i < suffix_len; i++) line[n++] = suffix[i];
     return send_all(line, n);
 }
