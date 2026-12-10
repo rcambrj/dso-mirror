@@ -58,7 +58,7 @@ The snapshot is a lossless PNG. An existing file at the chosen path is replaced 
 **The scope’s framebuffer sets the ceiling for new frames.** A direct probe on the DSO2D15 measured about **10.7 visible trace updates/s** with a 1 kHz square wave at 200 µs/div and 4K points. That ceiling depends on the scope settings and what’s on screen, capturing with a time/div greater than 1ms reduces the framerate.
 
 - **Startup:** Time to first frame is around **5 seconds**.
-- **Live view:** The live web viewer shows **7.6–11.6 FPS** over roughly one-second windows.
+- **Live view:** The live web viewer shows about **8 FPS** with a peak latency of roughly **130ms**.
 
 To measure your setup, run with `-stats` for 30–60 seconds and press Ctrl+C. Keep the signal and display settings the same when comparing runs:
 
