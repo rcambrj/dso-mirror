@@ -5,6 +5,8 @@
 > [!IMPORTANT]
 > This repository is entirely made up of LLM slop. I've not vetted the code.
 
+![Screenshot](./screenshot.png)
+
 ## Build and run
 
 ```sh
