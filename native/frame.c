@@ -46,12 +46,13 @@ static unsigned now_ms(void)
     if (call(263, 1, (long)ts, 0, 0, 0, 0) < 0) return 0;
     return (unsigned)ts[0] * 1000 + (unsigned)ts[1] / 1000000;
 }
-static int read_byte(char *c, unsigned ms)
+static int read_request_bytes(char *p, unsigned size, unsigned ms)
 {
-    struct { int fd; short events, revents; } p = {0, 1, 0};
-    long n = call(168, (long)&p, 1, ms, 0, 0, 0);
+    struct { int fd; short events, revents; } fd = {0, 1, 0};
+    long n = call(168, (long)&fd, 1, ms, 0, 0, 0);
     if (n <= 0) return (int)n;
-    return call(3, 0, (long)c, 1, 0, 0, 0) == 1 ? 1 : -1;
+    n = call(3, 0, (long)p, size, 0, 0, 0);
+    return n > 0 ? (int)n : -1;
 }
 #else
 #include <fcntl.h>
@@ -87,12 +88,13 @@ static unsigned now_ms(void)
     if (clock_gettime(CLOCK_MONOTONIC, &ts)) return 0;
     return (unsigned)ts.tv_sec * 1000 + (unsigned)ts.tv_nsec / 1000000;
 }
-static int read_byte(char *c, unsigned ms)
+static int read_request_bytes(char *buf, unsigned size, unsigned ms)
 {
     struct pollfd p = {0, POLLIN, 0};
     int n = poll(&p, 1, (int)ms);
     if (n <= 0) return n;
-    return read(0, c, 1) == 1 ? 1 : -1;
+    n = (int)read(0, buf, size);
+    return n > 0 ? n : -1;
 }
 #endif
 
@@ -225,19 +227,27 @@ static int marker(const char *tag, const char *suffix, unsigned suffix_len)
 static int send_base64(void)
 {
     static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    /* Batch 48 lines per write, keeping each line short for the console. */
-    u8 text[48 * 77];
+    enum { columns = 1024 };
+    u8 text[4 * (columns + 1)];
     for (unsigned i = 0; i < out;) {
         unsigned used = 0;
         while (used < sizeof text && i < out) {
-            for (unsigned col = 0; col < 76 && i < out; col += 4) {
-                unsigned a = packed[i++];
-                unsigned has_b = i < out, b = has_b ? packed[i++] : 0;
-                unsigned has_c = i < out, c = has_c ? packed[i++] : 0;
+            unsigned end = i + columns / 4 * 3;
+            if (end > out) end = out;
+            while (i + 2 < end) {
+                unsigned a = packed[i++], b = packed[i++], c = packed[i++];
                 text[used++] = alphabet[a >> 2];
                 text[used++] = alphabet[((a & 3) << 4) | (b >> 4)];
-                text[used++] = has_b ? alphabet[((b & 15) << 2) | (c >> 6)] : '=';
-                text[used++] = has_c ? alphabet[c & 63] : '=';
+                text[used++] = alphabet[((b & 15) << 2) | (c >> 6)];
+                text[used++] = alphabet[c & 63];
+            }
+            if (i < end) {
+                unsigned a = packed[i++];
+                unsigned has_b = i < end, b = has_b ? packed[i++] : 0;
+                text[used++] = alphabet[a >> 2];
+                text[used++] = alphabet[((a & 3) << 4) | (b >> 4)];
+                text[used++] = has_b ? alphabet[(b & 15) << 2] : '=';
+                text[used++] = '=';
             }
             text[used++] = '\n';
         }
@@ -277,7 +287,7 @@ static unsigned remaining(unsigned end, unsigned now)
 
 static int await_request(const char *tag, unsigned seq, unsigned ms)
 {
-    char line[84], c;
+    char line[84], input[84];
     unsigned n = 0, end = now_ms() + ms;
     line[n++] = '#'; line[n++] = ' ';
     for (unsigned i = 0; tag[i]; i++) line[n++] = tag[i];
@@ -285,17 +295,21 @@ static int await_request(const char *tag, unsigned seq, unsigned ms)
     for (unsigned i = 0; i < sizeof next - 1; i++) line[n++] = next[i];
     n += decimal(line + n, seq);
     line[n++] = '\n';
-    /* Read only this request, leaving any later input for the console shell. */
+    /* A valid reply fits in one read. Bound excess input to the end of its
+       line and leave later requests alone. The console is in canonical mode. */
     unsigned i = 0;
     int valid = 1;
     for (;;) {
         unsigned left = remaining(end, now_ms());
         if (!left) return 0;
-        int result = read_byte(&c, left);
+        int result = read_request_bytes(input, valid && i < n ? n - i : 1, left);
         if (result <= 0) return result;
-        if (c == '\n') return valid && i == n - 1 ? 1 : -1;
-        if (i >= n - 1 || c != line[i]) valid = 0;
-        else i++;
+        for (int j = 0; j < result; j++) {
+            char c = input[j];
+            if (c == '\n') return valid && i == n - 1 ? 1 : -1;
+            if (i >= n - 1 || c != line[i]) valid = 0;
+            else i++;
+        }
     }
 }
 

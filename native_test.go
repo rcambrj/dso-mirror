@@ -77,7 +77,7 @@ func TestNativeRoundTrip(t *testing.T) {
 				t.Fatalf("round trip: %v, got %d bytes", err, len(got))
 			}
 			for _, line := range bytes.Split(wire, []byte("\n")) {
-				if len(line) > 76 || len(line)%4 != 0 {
+				if len(line) > 1024 || len(line)%4 != 0 {
 					t.Fatalf("invalid base64 line length: %d", len(line))
 				}
 			}

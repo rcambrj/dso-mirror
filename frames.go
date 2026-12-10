@@ -26,7 +26,7 @@ const (
 
 func receive(r io.Reader, tag string, limit int, onReady func(), request func(int) error, save func(int, []byte) error, timing *frameTiming) (int, error) {
 	s := bufio.NewScanner(r)
-	// The helper wraps base64 at 76 columns. Cap the scanner and the
+	// The helper wraps base64 at 1024 columns. Cap the scanner and the
 	// total size of each frame.
 	// Allow for gzip overhead on incompressible frames, but bound wire input
 	// independently of the uncompressed size check.
