@@ -12,7 +12,7 @@ go build -o dso-mirror .
 ./dso-mirror -port /dev/cu.usbmodem21201 -snapshot waveform.png -receiver-timeout 3
 ```
 
-Keep `frame-arm` beside `dso-mirror`. Both live viewing and single snapshots use it automatically. Choose the scope's port (`/dev/cu.usbmodem…` on macOS, `/dev/ttyACM…` on Linux, or `COM…` on Windows). Close other serial tools before opening the port. At the scope's login prompt, the CLI sends `root` by default; override it with `-username NAME`. Use `-login=false` to require an already-open shell.
+Build `frame-arm` and `dso-mirror` from the same revision and keep them beside each other. Both live viewing and single snapshots use the helper automatically. Choose the scope's port (`/dev/cu.usbmodem…` on macOS, `/dev/ttyACM…` on Linux, or `COM…` on Windows). Close other serial tools before opening the port. At the scope's login prompt, the CLI sends `root` by default; override it with `-username NAME`. Use `-login=false` to require an already-open shell.
 
 Press Ctrl+C to stop the live viewer. It keeps the latest frame in memory. If the colors are reversed compared with the scope, pass `-swap-rb=false`.
 

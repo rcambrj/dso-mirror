@@ -1,5 +1,5 @@
 # Run on demand by sh -c on the USB console.
-tag=$1; frames=$2; seconds=$3; receiver_timeout=$4; fb=$5; info=$6;
+tag=$1; mode=$2; receiver_timeout=$3; fb=$4; info=$5;
 emit() { printf '\n%s %s\n' "$tag" "$*"; };
 fail() { bounded_emit 1 ERROR "$*"; exit 1; };
 
@@ -40,4 +40,4 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/dso-mirror.XXXXXX") || fail 'cannot make tempor
 trap 'rm -f "$tmp/helper" "$tmp/helper.gz"; rmdir "$tmp"' 0;
 install_native || fail 'cannot unpack native helper';
 
-"$tmp/helper" "$fb" "$tag" "$frames" "$seconds" "$receiver_timeout" || fail 'native capture failed or timed out';
+"$tmp/helper" "$fb" "$tag" "$mode" "$receiver_timeout" || fail 'native capture failed or timed out';

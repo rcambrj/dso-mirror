@@ -28,13 +28,16 @@ func (w shellInput) Write(p []byte) (int, error) {
 
 func TestScopeCommandToPNG(t *testing.T) {
 	helper := buildHostHelper(t)
-	t.Run("frame_limit", func(t *testing.T) { testScopeCommand(t, 4, 0, 4, false, helper, "") })
-	t.Run("time_limit", func(t *testing.T) { testScopeCommand(t, 0, 1, 2, false, helper, "") })
-	t.Run("receiver_timeout", func(t *testing.T) { testScopeCommand(t, 0, 0, 3, true, helper, "") })
-	t.Run("octal_upload", func(t *testing.T) { testScopeCommand(t, 2, 0, 2, false, helper, helperOctal) })
+	t.Run("snapshot", func(t *testing.T) { testScopeCommand(t, true, helper, "") })
+	t.Run("live_receiver_timeout", func(t *testing.T) { testScopeCommand(t, false, helper, "") })
+	t.Run("octal_upload", func(t *testing.T) { testScopeCommand(t, true, helper, helperOctal) })
 }
 
-func testScopeCommand(t *testing.T, limit, seconds, wantFrames int, stopRequesting bool, helper []byte, decoder helperDecoder) {
+func testScopeCommand(t *testing.T, oneShot bool, helper []byte, decoder helperDecoder) {
+	wantFrames, wantRequests := 3, 6
+	if oneShot {
+		wantFrames, wantRequests = 1, 1
+	}
 	apps := []string{"sh", "gzip", "mktemp", "sleep"}
 	for _, app := range apps {
 		if _, err := exec.LookPath(app); err != nil {
@@ -64,7 +67,7 @@ func testScopeCommand(t *testing.T, limit, seconds, wantFrames int, stopRequesti
 		return data
 	}
 	tag := "DSO-TEST"
-	cmd := scopeCommand(tag, limit, seconds, 1, fb, dir)
+	cmd := scopeCommand(tag, oneShot, 1, fb, dir)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	shell := exec.CommandContext(ctx, "sh", "-s")
@@ -113,9 +116,9 @@ func testScopeCommand(t *testing.T, limit, seconds, wantFrames int, stopRequesti
 	requests := 0
 	timing := &frameTiming{}
 	snapshotPath := filepath.Join(dir, "snapshot.png")
-	n, err := receive(wire, tag, limit, func() {}, func(n int) error {
+	n, err := receive(wire, tag, oneShot, func() {}, func(n int) error {
 		requests++
-		if (stopRequesting || seconds > 0) && n == 2*wantFrames {
+		if !oneShot && n == wantRequests {
 			// Simulate a vanished receiver without closing the console's stdin.
 			return nil
 		}
@@ -131,21 +134,17 @@ func testScopeCommand(t *testing.T, limit, seconds, wantFrames int, stopRequesti
 		if !bytes.Equal(data, snapshot(n)) {
 			return fmt.Errorf("frame payload differs from framebuffer")
 		}
-		if n == 2 {
+		if n == 1 {
 			return savePNG(snapshotPath, data, true)
 		}
 		return nil
 	}, timing)
-	if stopRequesting {
+	if !oneShot {
 		if err == nil || !strings.Contains(err.Error(), "receiver did not request the next frame") {
 			t.Fatalf("expected receiver timeout, got %v", err)
 		}
 	} else if err != nil {
 		t.Fatalf("capture: %v", err)
-	}
-	wantRequests := 2*wantFrames - 1
-	if limit == 0 {
-		wantRequests++
 	}
 	if n != wantFrames || requests != wantRequests {
 		t.Fatalf("received %d frames after %d requests: %v", n, requests, err)
@@ -191,11 +190,11 @@ func TestReceiveOverlapsOutputAndStopsOnFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	frame := "TEST RLE 768000 B64\n" + base64.StdEncoding.EncodeToString(packed) + "\nTEST END\n"
-	wire := "TEST READY 2\n" + frame + frame + "TEST DONE 2\n"
+	wire := "TEST READY 2\n" + frame + frame
 	requested := make(chan struct{})
 	outputErr := errors.New("test output failure")
 	requests := 0
-	n, err := receive(strings.NewReader(wire), "TEST", 0, func() {}, func(seq int) error {
+	n, err := receive(strings.NewReader(wire), "TEST", false, func() {}, func(seq int) error {
 		requests++
 		if seq == 2 {
 			close(requested)
@@ -219,7 +218,7 @@ func TestReceiveOverlapsOutputAndStopsOnFailure(t *testing.T) {
 
 func TestRejectTruncatedFrame(t *testing.T) {
 	wire := "TEST READY 2\nTEST RLE 768000 B64\nAAAA\nTEST END\nTEST DONE 1\n"
-	n, err := receive(strings.NewReader(wire), "TEST", 1, func() {}, func(int) error { return nil }, func(int, []byte) error {
+	n, err := receive(strings.NewReader(wire), "TEST", true, func() {}, func(int) error { return nil }, func(int, []byte) error {
 		t.Fatal("truncated frame reached the PNG writer")
 		return nil
 	}, nil)

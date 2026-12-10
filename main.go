@@ -25,9 +25,13 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
 
-func scopeCommand(tag string, frames, seconds, receiverTimeout int, fb, info string) string {
-	return fmt.Sprintf(`sh -c "$(printf '%%b' "$dso_script")" dso-mirror %s %d %d %d %s %s; unset dso_script`,
-		shellQuote(tag), frames, seconds, receiverTimeout, shellQuote(fb), shellQuote(info))
+func scopeCommand(tag string, snapshot bool, receiverTimeout int, fb, info string) string {
+	mode := 0
+	if snapshot {
+		mode = 1
+	}
+	return fmt.Sprintf(`sh -c "$(printf '%%b' "$dso_script")" dso-mirror %s %d %d %s %s; unset dso_script`,
+		shellQuote(tag), mode, receiverTimeout, shellQuote(fb), shellQuote(info))
 }
 
 // A go-serial read timeout returns (0, nil), which is not an end of stream.
@@ -107,10 +111,10 @@ func run(ctx context.Context, args []string) error {
 
 	if *snapshot == "" {
 		return serveViewer(ctx, *listen, *swap, func(ctx context.Context, publish func(int, []byte) error) error {
-			return capture(ctx, *portName, user, 0, *receiverTimeout, *stats, helper, publish)
+			return capture(ctx, *portName, user, false, *receiverTimeout, *stats, helper, publish)
 		})
 	}
-	return capture(ctx, *portName, user, 1, *receiverTimeout, *stats, helper, func(_ int, raw []byte) error {
+	return capture(ctx, *portName, user, true, *receiverTimeout, *stats, helper, func(_ int, raw []byte) error {
 		if err := savePNG(*snapshot, raw, *swap); err != nil {
 			return err
 		}
@@ -119,7 +123,7 @@ func run(ctx context.Context, args []string) error {
 	})
 }
 
-func capture(ctx context.Context, portName, user string, frames, receiverTimeout int, stats bool, helper []byte, publish func(int, []byte) error) error {
+func capture(ctx context.Context, portName, user string, snapshot bool, receiverTimeout int, stats bool, helper []byte, publish func(int, []byte) error) error {
 	openStart := time.Now()
 	port, err := serial.Open(portName, &serial.Mode{BaudRate: 115200})
 	if err != nil {
@@ -150,7 +154,7 @@ func capture(ctx context.Context, portName, user string, frames, receiverTimeout
 		return err
 	}
 	streamStart, streamBytes := time.Now(), source.bytes
-	cmd := scopeCommand(tag, frames, 0, receiverTimeout, "/dev/fb0", "/sys/class/graphics/fb0")
+	cmd := scopeCommand(tag, snapshot, receiverTimeout, "/dev/fb0", "/sys/class/graphics/fb0")
 	if err := writeConsole(port, cmd); err != nil {
 		return err
 	}
@@ -168,7 +172,7 @@ func capture(ctx context.Context, portName, user string, frames, receiverTimeout
 		timing = &frameTiming{}
 	}
 	var ready time.Time
-	n, err := receive(reader, tag, frames, func() {
+	n, err := receive(reader, tag, snapshot, func() {
 		ready = time.Now()
 		cancelStartup()
 	}, func(n int) error {

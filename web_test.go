@@ -54,8 +54,8 @@ func TestViewerServesLatestFrame(t *testing.T) {
 	if last.Code != http.StatusOK || last.Header().Get("ETag") == etag || last.Header().Get("X-Frame-Number") != "2" {
 		t.Fatalf("new frame: status %d, headers %v", last.Code, last.Header())
 	}
-	v.state = "complete"
-	if res := get("/frame.png", last.Header().Get("ETag")); res.Code != http.StatusNotModified || res.Header().Get("X-Capture-State") != "complete" {
+	v.state = "failed"
+	if res := get("/frame.png", last.Header().Get("ETag")); res.Code != http.StatusNotModified || res.Header().Get("X-Capture-State") != "failed" {
 		t.Fatalf("final frame: status %d, headers %v", res.Code, res.Header())
 	}
 }

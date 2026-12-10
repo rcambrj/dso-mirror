@@ -61,7 +61,7 @@ func TestNativeRoundTrip(t *testing.T) {
 			if err := os.WriteFile(fb, raw, 0600); err != nil {
 				t.Fatal(err)
 			}
-			cmd := exec.Command(helper, fb, "TEST", "1", "0", "5")
+			cmd := exec.Command(helper, fb, "TEST", "1", "5")
 			cmd.Stdin = strings.NewReader("# TEST NEXT 1\n")
 			wire, err := cmd.Output()
 			if err != nil {
@@ -101,7 +101,7 @@ func TestNativeRoundTrip(t *testing.T) {
 				t.Run("blocked_writer", func(t *testing.T) {
 					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 					defer cancel()
-				cmd := exec.CommandContext(ctx, helper, fb, "TEST", "1", "0", "1")
+				cmd := exec.CommandContext(ctx, helper, fb, "TEST", "1", "1")
 				cmd.Stdin = strings.NewReader("# TEST NEXT 1\n")
 					pipe, err := cmd.StdoutPipe()
 					if err != nil {

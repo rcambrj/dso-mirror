@@ -22,27 +22,19 @@ var viewerHTML string
 type viewer struct {
 	mu    sync.RWMutex
 	image []byte
-	raw   []byte // immutable framebuffer, available for duplicate detection
 	etag  string
 	seq   int
 	state string
 }
 
 func (v *viewer) publish(seq int, raw []byte, swap bool) error {
-	v.mu.Lock()
-	if bytes.Equal(v.raw, raw) {
-		v.seq = seq
-		v.mu.Unlock()
-		return nil
-	}
-	v.mu.Unlock()
 	var image bytes.Buffer
 	if err := writePNG(&image, raw, swap); err != nil {
 		return err
 	}
 	etag := fmt.Sprintf(`"%x"`, sha256.Sum256(image.Bytes()))
 	v.mu.Lock()
-	v.image, v.raw, v.etag, v.seq = image.Bytes(), bytes.Clone(raw), etag, seq
+	v.image, v.etag, v.seq = image.Bytes(), etag, seq
 	v.mu.Unlock()
 	return nil
 }
@@ -96,15 +88,12 @@ func serveViewer(ctx context.Context, address string, swap bool, capture func(co
 	captureErr := capture(ctx, func(seq int, raw []byte) error { return v.publish(seq, raw, swap) })
 	v.mu.Lock()
 	haveFrame := v.image != nil
-	v.state = "complete"
 	if captureErr != nil {
 		v.state = "failed"
 	}
 	v.mu.Unlock()
-	if haveFrame && ctx.Err() == nil {
-		if captureErr != nil {
-			fmt.Fprintf(os.Stderr, "Capture stopped: %v\n", captureErr)
-		}
+	if captureErr != nil && haveFrame && ctx.Err() == nil {
+		fmt.Fprintf(os.Stderr, "Capture stopped: %v\n", captureErr)
 		fmt.Println("Showing the final frame; press Ctrl+C to exit.")
 		<-ctx.Done()
 	}

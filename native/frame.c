@@ -280,7 +280,7 @@ static unsigned decimal(char *dst, unsigned n)
     return len;
 }
 
-/* Session and request budgets are much shorter than a 32-bit clock wrap. */
+/* Request budgets are much shorter than a 32-bit clock wrap. */
 static unsigned remaining(unsigned end, unsigned now)
 {
     unsigned delta = end - now;
@@ -341,7 +341,7 @@ static inline void add_four(u32 a, u32 b, u32 c, u32 d, u32 *repeated, unsigned 
     }
 }
 
-static int send_frame(const volatile u32 *fb, const char *tag, unsigned *sent)
+static int send_frame(const volatile u32 *fb, const char *tag)
 {
     unsigned n = 0, count = 0;
     u32 repeated = 0;
@@ -383,44 +383,33 @@ static int send_frame(const volatile u32 *fb, const char *tag, unsigned *sent)
     previous = runs;
     runs = tmp;
     previous_count = n;
-    ++*sent;
     return 0;
 }
 
 int frame_main(int argc, char **argv)
 {
-    unsigned frames, seconds, timeout;
-    if (argc != 6 || parse_number(argv[3], 10000, &frames) ||
-        parse_number(argv[4], 600, &seconds) || parse_number(argv[5], 600, &timeout) || !timeout) return 2;
+    unsigned timeout;
+    unsigned snapshot;
+    if (argc != 5 || parse_number(argv[3], 1, &snapshot) ||
+        parse_number(argv[4], 600, &timeout) || !timeout) return 2;
     const char *tag = argv[2];
     for (unsigned i = 0; tag[i]; i++) if (i == 64) return 2;
     if (arm_timeout(1000)) return 2;
     const volatile u32 *fb = map_frame(argv[1]);
     if (!fb) return 1;
     init_codes();
-    unsigned end = now_ms() + seconds * 1000, sent = 0, seq = 0;
+    unsigned wait = timeout * 1000, seq = 0;
     if (marker(tag, " READY 2\n", 9) || arm_timeout(0)) return 1;
-    while (!frames || sent < frames) {
-        unsigned left = seconds ? remaining(end, now_ms()) : timeout * 1000;
-        if (!left) break;
-        unsigned wait = left < timeout * 1000 ? left : timeout * 1000;
+    for (;;) {
         if (arm_timeout(wait + 100)) return 1;
         int request = await_request(tag, ++seq, wait);
-        if (!request && seconds && wait == left) break;
         if (request <= 0) {
             static const char error[] = " ERROR receiver did not request the next frame\n";
             return arm_timeout(1000) || marker(tag, error, sizeof error - 1);
         }
-        if (seconds && !remaining(end, now_ms())) break;
-        /* Finish a frame accepted before the session cutoff, without
-           allowing a stalled transfer to extend the session indefinitely. */
-        if (arm_timeout(timeout * 1000) ||
-            send_frame(fb, tag, &sent) || arm_timeout(0)) return 1;
+        if (arm_timeout(wait) || send_frame(fb, tag)) return 1;
+        if (snapshot) return arm_timeout(1000) || marker(tag, " DONE 1\n", 8);
     }
-    char done[17] = " DONE ";
-    unsigned len = 6 + decimal(done + 6, sent);
-    done[len++] = '\n';
-    return arm_timeout(1000) || marker(tag, done, len);
 }
 
 #ifdef __arm__

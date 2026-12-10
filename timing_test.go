@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/base64"
 	"encoding/binary"
 	"testing"
@@ -52,25 +51,10 @@ func BenchmarkViewerPhases(b *testing.B) {
 		b.ReportMetric(float64(armor.Nanoseconds())/float64(b.N), "ns/base64")
 		b.ReportMetric(float64(inflate.Nanoseconds())/float64(b.N), "ns/inflate")
 	})
-	b.Run("publish_changed", func(b *testing.B) {
+	b.Run("publish", func(b *testing.B) {
 		var v viewer
-		other := bytes.Clone(raw)
-		other[0] ^= 0xff
-		frame, next := raw, other
 		for b.Loop() {
-			if err := v.publish(1, frame, true); err != nil {
-				b.Fatal(err)
-			}
-			frame, next = next, frame
-		}
-	})
-	b.Run("publish_unchanged", func(b *testing.B) {
-		var v viewer
-		if err := v.publish(1, raw, true); err != nil {
-			b.Fatal(err)
-		}
-		for b.Loop() {
-			if err := v.publish(2, raw, true); err != nil {
+			if err := v.publish(1, raw, true); err != nil {
 				b.Fatal(err)
 			}
 		}

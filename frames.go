@@ -13,7 +13,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -25,7 +24,7 @@ const (
 	maxRuns   = width * height * 4
 )
 
-func receive(r io.Reader, tag string, limit int, onReady func(), request func(int) error, save func(int, []byte) error, timing *frameTiming) (saved int, err error) {
+func receive(r io.Reader, tag string, snapshot bool, onReady func(), request func(int) error, save func(int, []byte) error, timing *frameTiming) (saved int, err error) {
 	s := bufio.NewScanner(r)
 	// The helper wraps base64 at 1024 columns. Cap the scanner and the
 	// total size of each frame.
@@ -62,7 +61,7 @@ func receive(r io.Reader, tag string, limit int, onReady func(), request func(in
 		}
 	}()
 	requestNext := func() error {
-		if limit > 0 && n >= limit {
+		if snapshot && n == 1 {
 			return nil
 		}
 		if timing != nil {
@@ -133,7 +132,7 @@ func receive(r io.Reader, tag string, limit int, onReady func(), request func(in
 				if err := requestNext(); err != nil {
 					return saved, err
 				}
-			case kind == "RLE" && format == strconv.Itoa(frameSize)+" B64" && requested && payload == nil:
+			case kind == "RLE" && format == "768000 B64" && requested && payload == nil:
 				requested = false
 				payload = make([]byte, 0, 32*1024)
 			case marker == "END" && payload != nil:
@@ -145,10 +144,7 @@ func receive(r io.Reader, tag string, limit int, onReady func(), request func(in
 				if err := requestNext(); err != nil {
 					return saved, err
 				}
-			case marker == "DONE "+strconv.Itoa(n) && ready && payload == nil:
-				if n == 0 {
-					return saved, fmt.Errorf("scope reached the time limit before capturing a frame")
-				}
+			case marker == "DONE 1" && snapshot && n == 1 && payload == nil:
 				return saved, nil
 			default:
 				return saved, fmt.Errorf("unexpected scope marker %q", marker)
