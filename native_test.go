@@ -57,13 +57,22 @@ func TestNativeRoundTrip(t *testing.T) {
 			if err := os.WriteFile(fb, raw, 0600); err != nil {
 				t.Fatal(err)
 			}
-			packed, err := exec.Command(helper, fb).Output()
+			wire, err := exec.Command(helper, fb, "64").Output()
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, err := decodePayload(base64.StdEncoding.AppendEncode(nil, packed), nil)
+			got, err := decodePayload(wire, nil)
 			if err != nil || !bytes.Equal(got, raw) {
 				t.Fatalf("round trip: %v, got %d bytes", err, len(got))
+			}
+			for _, line := range bytes.Split(wire, []byte("\n")) {
+				if len(line) > 76 || len(line)%4 != 0 {
+					t.Fatalf("invalid base64 line length: %d", len(line))
+				}
+			}
+			packed, err := base64.StdEncoding.DecodeString(string(wire))
+			if err != nil {
+				t.Fatal(err)
 			}
 			var baseline bytes.Buffer
 			z, err := gzip.NewWriterLevel(&baseline, gzip.BestSpeed)

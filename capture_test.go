@@ -33,7 +33,7 @@ func TestScopeCommandToPNG(t *testing.T) {
 }
 
 func testScopeCommand(t *testing.T, limit, seconds, wantFrames int, stopRequesting bool, helper []byte, decoder helperDecoder) {
-	apps := []string{"sh", "gzip", "mktemp", "mkfifo", "sleep"}
+	apps := []string{"sh", "gzip", "mktemp", "sleep"}
 	for _, app := range apps {
 		if _, err := exec.LookPath(app); err != nil {
 			t.Skipf("%s is needed for the shell integration test; use nix develop", app)

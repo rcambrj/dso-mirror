@@ -26,8 +26,8 @@ const (
 
 func receive(r io.Reader, tag string, limit int, onReady func(), request func(int) error, save func(int, []byte) error, timing *frameTiming) (int, error) {
 	s := bufio.NewScanner(r)
-	// BusyBox and GNU base64 wrap at 76 columns. Also allow an unwrapped
-	// payload, but cap the scanner and the total size of each frame.
+	// The helper wraps base64 at 76 columns. Cap the scanner and the
+	// total size of each frame.
 	// Allow for gzip overhead on incompressible frames, but bound wire input
 	// independently of the uncompressed size check.
 	const rleLimit = maxRuns*9/8 + 64
@@ -35,7 +35,6 @@ func receive(r io.Reader, tag string, limit int, onReady func(), request func(in
 	s.Buffer(make([]byte, 4096), encSize+4096)
 	prefix := tag + " "
 	var payload []byte
-	var uu, uuStarted, uuEnded bool
 	ready, requested := false, false
 	var consoleTail string
 	n := 0
@@ -93,14 +92,10 @@ func receive(r io.Reader, tag string, limit int, onReady func(), request func(in
 				if err := requestNext(); err != nil {
 					return n, err
 				}
-			case kind == "RLE" && (format == strconv.Itoa(frameSize)+" B64" || format == strconv.Itoa(frameSize)+" UU") && requested && payload == nil:
+			case kind == "RLE" && format == strconv.Itoa(frameSize)+" B64" && requested && payload == nil:
 				requested = false
 				payload = make([]byte, 0, 32*1024)
-				uu, uuStarted, uuEnded = strings.HasSuffix(marker, " UU"), false, false
 			case marker == "END" && payload != nil:
-				if uu && !uuEnded {
-					return n, fmt.Errorf("frame %d: missing uuencode trailer", n+1)
-				}
 				if err := complete(); err != nil {
 					return n, err
 				}
@@ -120,24 +115,6 @@ func receive(r io.Reader, tag string, limit int, onReady func(), request func(in
 			continue
 		}
 		if payload != nil {
-			if uu {
-				switch {
-				case !uuStarted:
-					if !bytes.HasPrefix(line, []byte("begin-base64 ")) || !bytes.HasSuffix(line, []byte(" frame")) {
-						return n, fmt.Errorf("frame %d: invalid uuencode header: %.160q", n+1, line)
-					}
-					uuStarted = true
-					continue
-				case bytes.Equal(line, []byte("====")) && !uuEnded:
-					uuEnded = true
-					continue
-				case uuEnded:
-					if len(line) != 0 {
-						return n, fmt.Errorf("frame %d: unexpected data after uuencode trailer", n+1)
-					}
-					continue
-				}
-			}
 			if len(payload)+len(line) > encSize {
 				return n, fmt.Errorf("frame %d exceeds the encoded size limit", n+1)
 			}

@@ -1,4 +1,4 @@
-/* One RGB565 frame: mmap -> runs -> fixed-Huffman gzip. No target libc. */
+/* One RGB565 frame: mmap -> runs -> fixed-Huffman gzip -> base64. No target libc. */
 typedef unsigned char u8;
 typedef unsigned short u16;
 typedef unsigned int u32;
@@ -140,9 +140,37 @@ static void gzip_runs(unsigned n)
     word(n * 4);
 }
 
+static int send_base64(void)
+{
+    static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    /* Batch 48 lines per write, keeping each line short for the console. */
+    u8 text[48 * 77];
+    for (unsigned i = 0; i < out;) {
+        unsigned used = 0;
+        while (used < sizeof text && i < out) {
+            for (unsigned col = 0; col < 76 && i < out; col += 4) {
+                unsigned a = packed[i++];
+                unsigned has_b = i < out, b = has_b ? packed[i++] : 0;
+                unsigned has_c = i < out, c = has_c ? packed[i++] : 0;
+                text[used++] = alphabet[a >> 2];
+                text[used++] = alphabet[((a & 3) << 4) | (b >> 4)];
+                text[used++] = has_b ? alphabet[((b & 15) << 2) | (c >> 6)] : '=';
+                text[used++] = has_c ? alphabet[c & 63] : '=';
+            }
+            text[used++] = '\n';
+        }
+        for (unsigned sent = 0; sent < used;) {
+            long n = emit(text + sent, used - sent);
+            if (n <= 0) return 1;
+            sent += n;
+        }
+    }
+    return 0;
+}
+
 int frame_main(int argc, char **argv)
 {
-    if (argc != 2) return 2;
+    if (argc != 3 || argv[2][0] != '6' || argv[2][1] != '4' || argv[2][2]) return 2;
     const volatile u16 *fb = map_frame(argv[1]);
     if (!fb) return 1;
     unsigned n = 0;
@@ -152,12 +180,7 @@ int frame_main(int argc, char **argv)
         runs[n++] = count | (color << 16);
     }
     gzip_runs(n);
-    for (unsigned i = 0; i < out;) {
-        long n = emit(packed + i, out - i);
-        if (n <= 0) return 1;
-        i += n;
-    }
-    return 0;
+    return send_base64();
 }
 
 #ifdef __arm__
