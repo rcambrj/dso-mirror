@@ -334,7 +334,17 @@ static int send_frame(const volatile u32 *fb, const char *tag)
     /* Check eight pixels at once on uniform spans. Process the original
        words on a mismatch, without re-reading the live framebuffer. */
     for (unsigned i = 0; i < pixels / 2; i += 4) {
+#ifdef __arm__
+        /* LDM loads in register-number order. Pin the outputs to keep
+           pixel order on the nonuniform path. */
+        register u32 a __asm__("r0"), b __asm__("r1"), c __asm__("r2"), d __asm__("r3");
+        /* ARM LDM issues an incrementing burst for these four aligned words. */
+        __asm__ volatile("ldmia %4, {%0, %1, %2, %3}"
+                         : "=&r"(a), "=&r"(b), "=&r"(c), "=&r"(d)
+                         : "r"(fb + i) : "memory");
+#else
         u32 a = fb[i], b = fb[i+1], c = fb[i+2], d = fb[i+3];
+#endif
         if (!((a ^ repeated) | (b ^ repeated) | (c ^ repeated) | (d ^ repeated)) && count <= 65527) {
             count += 8;
         } else {
