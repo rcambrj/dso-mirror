@@ -1,11 +1,11 @@
 # Hantek DSO2000 USB screen capture
 
-`dso-mirror` mirrors the front-panel display of a Hantek DSO2000 series oscilloscope in a browser and can save a single PNG on demand. It requires that the oscilloscope be modded with the USB console mod exposing a shell over CDC-ACM. It takes over the CDC-ACM console sending image data, so this console cannot be used for something else at the same time.
+`dso-mirror` mirrors the front-panel display of a Hantek DSO2000 series oscilloscope in a browser and can save a single PNG on demand. It requires that the oscilloscope be modded with [the USB console mod exposing a shell over CDC-ACM](https://drive.google.com/drive/folders/17_FjyXQ8vsaD5K8ToU_6ASipgmaCOvNJ). Unlike using [the SCPI interface](https://www.hantek.com/uploadpic/hantek/files/20211231/DSO2000%20Series%C2%A0SCPI%C2%A0Programmers%C2%A0Manual.pdf), this approach doesn't lock the knobs and buttons. It takes over the CDC-ACM console to send image data, so this console can't be used for something else at the same time.
+
+![Screenshot](./screenshot.png)
 
 > [!IMPORTANT]
 > This repository is entirely made up of LLM slop. I've not vetted the code.
-
-![Screenshot](./screenshot.png)
 
 ## Build and run
 
