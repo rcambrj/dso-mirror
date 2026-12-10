@@ -112,6 +112,7 @@ func testScopeCommand(t *testing.T, limit, seconds, wantFrames int, stopRequesti
 	wire := io.TeeReader(io.MultiReader(strings.NewReader(cmd+"\r\n"), reader), &transcript)
 	requests := 0
 	timing := &frameTiming{}
+	snapshotPath := filepath.Join(dir, "snapshot.png")
 	n, err := receive(wire, tag, limit, func() {}, func(n int) error {
 		requests++
 		if (stopRequesting || seconds > 0) && n == 2*wantFrames {
@@ -130,7 +131,10 @@ func testScopeCommand(t *testing.T, limit, seconds, wantFrames int, stopRequesti
 		if !bytes.Equal(data, snapshot(n)) {
 			return fmt.Errorf("frame payload differs from framebuffer")
 		}
-		return savePNG(dir, n, data, true)
+		if n == 2 {
+			return savePNG(snapshotPath, data, true)
+		}
+		return nil
 	}, timing)
 	if stopRequesting {
 		if err == nil || !strings.Contains(err.Error(), "receiver did not request the next frame") {
@@ -158,7 +162,7 @@ func testScopeCommand(t *testing.T, limit, seconds, wantFrames int, stopRequesti
 	if line, err := reader.ReadString('\n'); err != nil || line != "back-in-shell\n" {
 		t.Fatalf("shell did not resume: %q, %v", line, err)
 	}
-	f, err := os.Open(filepath.Join(dir, "frame-00002.png"))
+	f, err := os.Open(snapshotPath)
 	if err != nil {
 		t.Fatal(err)
 	}

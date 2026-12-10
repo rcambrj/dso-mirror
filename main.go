@@ -58,9 +58,8 @@ func run(ctx context.Context, args []string) error {
 	seconds := fs.Int("seconds", 0, "scope capture time limit in seconds (0 for unlimited, up to 600)")
 	receiverTimeout := fs.Int("receiver-timeout", 5, "seconds to wait for a frame request or transfer (1–600)")
 	stats := fs.Bool("stats", false, "report startup and capture timings and serial bytes")
-	out := fs.String("out", "captures", "parent directory for a new capture run")
-	web := fs.Bool("web", false, "show the latest frame in a browser instead of saving PNGs")
-	listen := fs.String("listen", "127.0.0.1:37620", "HTTP listen address for -web")
+	snapshot := fs.String("snapshot", "", "save one PNG to this path and exit")
+	listen := fs.String("listen", "127.0.0.1:37620", "HTTP listen address for the live viewer")
 	swap := fs.Bool("swap-rb", true, "swap framebuffer red and blue to match the panel")
 	login := fs.Bool("login", true, "log in automatically if the scope requests a username")
 	username := fs.String("username", "root", "username for the passwordless scope console")
@@ -85,6 +84,14 @@ func run(ctx context.Context, args []string) error {
 	}
 	if *receiverTimeout < 1 || *receiverTimeout > 600 {
 		return errors.New("-receiver-timeout must be 1–600 seconds")
+	}
+	if *snapshot != "" {
+		if *frames > 1 {
+			return errors.New("-snapshot saves only one frame")
+		}
+		*frames = 1
+	} else if *listen == "" {
+		return errors.New("-listen must be a host:port address")
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -111,22 +118,15 @@ func run(ctx context.Context, args []string) error {
 	startCapture := func(ctx context.Context, publish func(int, []byte) error) error {
 		return capture(ctx, *portName, user, *frames, *seconds, *receiverTimeout, *stats, helper, publish)
 	}
-	if *web {
-		if *listen == "" {
-			return errors.New("-listen must be a host:port address")
-		}
+	if *snapshot == "" {
 		return serveViewer(ctx, *listen, *swap, startCapture)
 	}
-	if err := os.MkdirAll(*out, 0755); err != nil {
-		return err
-	}
-	dir, err := os.MkdirTemp(*out, "run-")
-	if err != nil {
-		return err
-	}
-	fmt.Printf("Saving frames under %s\n", dir)
-	return startCapture(ctx, func(i int, raw []byte) error {
-		return savePNG(dir, i, raw, *swap)
+	return startCapture(ctx, func(_ int, raw []byte) error {
+		if err := savePNG(*snapshot, raw, *swap); err != nil {
+			return err
+		}
+		fmt.Printf("Saved snapshot to %s\n", *snapshot)
+		return nil
 	})
 }
 

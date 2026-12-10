@@ -1,6 +1,6 @@
 # Hantek DSO2000 USB screen capture
 
-`dso-mirror` is a Go CLI that captures the front-panel display of a Hantek DSO2000-series oscilloscope and saves numbered PNGs or displays the latest frame in a browser. It requires the already-installed USB console mod, which exposes a shell over CDC-ACM. See [USB latency notes](../dso2000-usb-latency.md) for the stock USB baseline; this tool captures screen images rather than waveform samples.
+`dso-mirror` is a Go CLI that mirrors the front-panel display of a Hantek DSO2000-series oscilloscope in a browser and can save a single PNG on demand. It requires the already-installed USB console mod, which exposes a shell over CDC-ACM.
 
 ## Build and run
 
@@ -12,9 +12,9 @@ go build -o dso-mirror .
 ./dso-mirror -port /dev/cu.usbmodem21201 -frames 1 -seconds 3
 ```
 
-Keep `frame-arm` beside `dso-mirror`. Both browser and PNG capture use it automatically. Choose the scope's port (`/dev/cu.usbmodem…` on macOS, `/dev/ttyACM…` on Linux, or `COM…` on Windows). Close other serial tools before opening the port. At the scope's login prompt, the CLI sends `root` by default; override it with `-username NAME`. Use `-login=false` to require an already-open shell.
+Keep `frame-arm` beside `dso-mirror`. Both live viewing and single snapshots use it automatically. Choose the scope's port (`/dev/cu.usbmodem…` on macOS, `/dev/ttyACM…` on Linux, or `COM…` on Windows). Close other serial tools before opening the port. At the scope's login prompt, the CLI sends `root` by default; override it with `-username NAME`. Use `-login=false` to require an already-open shell.
 
-Capture runs until you press Ctrl+C by default. Set `-frames N` or `-seconds N` to stop automatically; `0` disables either limit. Each file-mode run writes numbered PNGs to its own directory under `captures/` (change the parent with `-out`). If the colors are reversed compared with the scope, pass `-swap-rb=false`.
+Live capture runs until you press Ctrl+C by default. Set `-frames N` or `-seconds N` to stop capture automatically; `0` disables either limit. The live viewer keeps the latest frame in memory. If the colors are reversed compared with the scope, pass `-swap-rb=false`.
 
 Both modes capture the first image, then deliver a new frame only when the pixels differ from the last delivered image. The scope acknowledges unchanged snapshots without compressing or sending an image. There is no fixed FPS cap. `-frames N` counts delivered images, so use `-seconds` to bound a capture of a static display.
 
@@ -25,19 +25,35 @@ If the streamer doesn't start within three seconds of launch, the CLI reports th
 ## Browser viewer
 
 ```sh
-./dso-mirror -port /dev/cu.usbmodem21201 -web
+./dso-mirror -port /dev/cu.usbmodem21201
 ```
 
 Open <http://127.0.0.1:37620/>. The viewer shows the latest available frame as it arrives, without writing PNGs to disk. If you set a frame or time limit, the CLI releases the serial port when capture ends and keeps the last image available until you press Ctrl+C. The latest image is also available directly at `/frame.png` (HTTP 204 until the first frame).
 
 Use `-listen 127.0.0.1:8081` to choose another port. The viewer uses plain HTTP without authentication; keep it on loopback unless you intend to share the scope display on a trusted network.
 
+## Save one snapshot
+
+With the viewer running, download its latest image to attach to an LLM prompt:
+
+```sh
+curl -fsS http://127.0.0.1:37620/frame.png -o waveform.png
+```
+
+Without the viewer running, capture one image directly to an existing directory and exit:
+
+```sh
+./dso-mirror -port /dev/cu.usbmodem21201 -snapshot waveform.png
+```
+
+The snapshot is a lossless PNG. An existing file at the chosen path is replaced after the new image is encoded.
+
 ## Capture performance
 
 Use `-stats` for startup times, delivered FPS, skipped snapshots, serial bytes and mean per-frame timing (request-to-reply, base64 decode, inflate and run expansion, and output). After the one-frame smoke test, benchmark viewer throughput with:
 
 ```sh
-./dso-mirror -port /dev/cu.usbmodem21201 -web -stats -frames 8 -seconds 30
+./dso-mirror -port /dev/cu.usbmodem21201 -stats -frames 8 -seconds 30
 ```
 
 An eight-frame DSO2D15 web benchmark with a live trace measured **1.41 fps** and **617 ms** mean request-to-reply with the native encoder, versus **0.86 fps** and **1,111 ms** with the former shell encoder. Publishing each PNG took about **6 ms**. The browser polls 100 ms after each completed request; browser polling, decode, and paint aren't included in CLI stats.

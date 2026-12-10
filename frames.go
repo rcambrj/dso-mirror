@@ -243,8 +243,8 @@ func decodeRuns(runs []byte) ([]byte, error) {
 	return raw, nil
 }
 
-func savePNG(dir string, n int, raw []byte, swap bool) error {
-	f, err := os.CreateTemp(dir, ".frame-*.tmp")
+func savePNG(path string, raw []byte, swap bool) error {
+	f, err := os.CreateTemp(filepath.Dir(path), ".frame-*.tmp")
 	if err != nil {
 		return err
 	}
@@ -257,7 +257,7 @@ func savePNG(dir string, n int, raw []byte, swap bool) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	return os.Rename(f.Name(), filepath.Join(dir, fmt.Sprintf("frame-%05d.png", n)))
+	return os.Rename(f.Name(), path)
 }
 
 func writePNG(w io.Writer, raw []byte, swap bool) error {
