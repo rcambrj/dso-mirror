@@ -19,13 +19,13 @@ static long call(long nr, long a, long b, long c, long d, long e, long f)
     __asm__ volatile("svc 0" : "+r"(r0) : "r"(r1), "r"(r2), "r"(r3), "r"(r4), "r"(r5), "r"(r7) : "memory", "cc");
     return r0;
 }
-static const u16 *map_frame(const char *path)
+static const u32 *map_frame(const char *path)
 {
     long fd = call(5, (long)path, 0, 0, 0, 0, 0);
     if (fd < 0) return 0;
     long p = call(192, 0, pixels * 2, 1, 1, fd, 0); /* mmap2: read-only, shared */
     call(6, fd, 0, 0, 0, 0, 0);
-    return (unsigned long)p >= (unsigned long)-4095 ? 0 : (const u16 *)p;
+    return (unsigned long)p >= (unsigned long)-4095 ? 0 : (const u32 *)p;
 }
 static long emit(const u8 *p, unsigned n) { return call(4, 1, (long)p, n, 0, 0, 0); }
 static int arm_timeout(unsigned ms)
@@ -60,7 +60,7 @@ static int read_byte(char *c, unsigned ms)
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
-static const u16 *map_frame(const char *path)
+static const u32 *map_frame(const char *path)
 {
     int fd = open(path, O_RDONLY);
     if (fd < 0) return 0;
@@ -290,14 +290,29 @@ static int await_request(const char *tag, unsigned seq, unsigned ms)
     }
 }
 
-static int send_frame(const volatile u16 *fb, const char *tag)
+static int send_frame(const volatile u32 *fb, const char *tag)
 {
-    unsigned n = 0;
-    for (unsigned i = 0; i < pixels;) {
-        unsigned color = fb[i++], count = 1;
-        while (i < pixels && count < 65535 && fb[i] == color) { i++; count++; }
-        runs[n++] = count | (color << 16);
+    unsigned n = 0, count = 0;
+    u32 repeated = 0;
+    /* The mapping is page-aligned. Each little-endian word holds two pixels. */
+    for (unsigned i = 0; i < pixels / 2; i++) {
+        u32 pair = fb[i];
+        if (pair == repeated && count <= 65533) {
+            count += 2;
+            continue;
+        }
+        for (unsigned j = 0; j < 2; j++, pair >>= 16) {
+            unsigned color = pair & 65535;
+            if (color == (repeated & 65535) && count < 65535) {
+                count++;
+            } else {
+                if (count) runs[n++] = count | (repeated << 16);
+                repeated = color | (color << 16);
+                count = 1;
+            }
+        }
     }
+    runs[n++] = count | (repeated << 16);
     gzip_runs(n);
     static const char header[] = " RLE 768000 B64\n", end[] = " END\n";
     return marker(tag, header, sizeof header - 1) || send_base64() || marker(tag, end, sizeof end - 1);
@@ -311,7 +326,7 @@ int frame_main(int argc, char **argv)
     const char *tag = argv[2];
     for (unsigned i = 0; tag[i]; i++) if (i == 64) return 2;
     if (arm_timeout(1000)) return 2;
-    const volatile u16 *fb = map_frame(argv[1]);
+    const volatile u32 *fb = map_frame(argv[1]);
     if (!fb) return 1;
     init_codes();
     unsigned end = now_ms() + seconds * 1000, sent = 0;

@@ -46,6 +46,8 @@ Moving frame markers and the transfer deadline into the helper reached **2.46 fp
 
 Keeping the helper and framebuffer mapping alive across requests reached **2.87 fps** and **292 ms** mean request-to-reply (**8.63 s** total, including **4.44 s** upload). This 12-frame run read **257,658 serial bytes**, close to the previous benchmark, though the live trace may have varied.
 
+Reading two RGB565 pixels per aligned framebuffer load raised streaming throughput from **3.17 to 4.47 fps** in back-to-back 24-frame DSO2D15 file captures. Mean request-to-reply fell from **282 to 191 ms**, and total time fell from **11.95 to 9.74 s**, with upload near **4.4 s** in both runs. The live trace could vary, but the two runs transferred nearly the same number of serial bytes (516 KB and 515 KB).
+
 ## How it works
 
 The host uploads the streamer and `frame-arm` for each session. It probes for `base64 -d` and `uudecode -o -` for compact uploads, with octal escapes as a fallback. The helper maps `/dev/fb0` once per session and encodes each requested frame as lossless RGB565 runs compressed with fixed-Huffman gzip, inspired by [dsomod's live-screen compression](https://raw.githubusercontent.com/smhgzll/hantek_dso2000_custom_firmware/main/workspace/custom_fw/src/dsomod/web.c). The streamer checks for an 800 × 480 little-endian RGB565 display with 1600-byte rows and no panning. The helper bounds the wait for each request and writes frame markers and wrapped base64 directly to the USB console, with a deadline even if a write stalls. The shell removes the temporary helper when the streamer exits. Rebuild both binaries together when updating the capture protocol.
