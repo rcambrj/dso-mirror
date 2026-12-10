@@ -54,6 +54,8 @@ Reading each frame request in one batch and widening base64 output lines from 76
 
 Loading four consecutive framebuffer words with one ARM instruction raised throughput from **5.85 to 8.63 fps** in 24-frame DSO2D15 captures. Mean request-to-reply fell from **137 to 83 ms**, and total time fell from **8.51 to 7.27 s**. Both runs read about **432 KB**; the live trace could vary. A follow-up 60-frame capture saved all 60 PNGs at **9.54 stream fps**.
 
+A temporary read-only probe timed changes to two bands of the waveform directly on the scope, returning only counts over USB. At **200 µs/div** and **4K points** with a **1 kHz square wave**, each band showed **43 update bursts in about 4 seconds** in each of three low-overhead passes (~**10.7 trace updates/s**). This is the visible trace update rate under those settings; it can vary with display and acquisition settings.
+
 ## How it works
 
 The host uploads the streamer and `frame-arm` for each session. It probes for `base64 -d` and `uudecode -o -` for compact uploads, with octal escapes as a fallback. The helper maps `/dev/fb0` once per session and encodes each requested frame as lossless RGB565 runs compressed with fixed-Huffman gzip, inspired by [dsomod's live-screen compression](https://raw.githubusercontent.com/smhgzll/hantek_dso2000_custom_firmware/main/workspace/custom_fw/src/dsomod/web.c). The streamer checks for an 800 × 480 little-endian RGB565 display with 1600-byte rows and no panning. The helper bounds the wait for each request and writes frame markers and wrapped base64 directly to the USB console, with a deadline even if a write stalls. The shell removes the temporary helper when the streamer exits. Rebuild both binaries together when updating the capture protocol.
