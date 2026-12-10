@@ -3,13 +3,16 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"math/rand/v2"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func buildHostHelper(t *testing.T) []byte {
@@ -57,10 +60,14 @@ func TestNativeRoundTrip(t *testing.T) {
 			if err := os.WriteFile(fb, raw, 0600); err != nil {
 				t.Fatal(err)
 			}
-			wire, err := exec.Command(helper, fb, "64").Output()
+			wire, err := exec.Command(helper, fb, "TEST", "5").Output()
 			if err != nil {
 				t.Fatal(err)
 			}
+			if !bytes.HasPrefix(wire, []byte("\nTEST RLE 768000 B64\n")) || !bytes.HasSuffix(wire, []byte("\nTEST END\n")) {
+				t.Fatal("missing frame markers")
+			}
+			wire = bytes.TrimSuffix(bytes.TrimPrefix(wire, []byte("\nTEST RLE 768000 B64\n")), []byte("\nTEST END\n"))
 			got, err := decodePayload(wire, nil)
 			if err != nil || !bytes.Equal(got, raw) {
 				t.Fatalf("round trip: %v, got %d bytes", err, len(got))
@@ -86,6 +93,24 @@ func TestNativeRoundTrip(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Logf("native: %d bytes; raw Go gzip level 1: %d bytes (before base64)", len(packed), baseline.Len())
+			if screen == "noise" {
+				t.Run("blocked_writer", func(t *testing.T) {
+					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+					defer cancel()
+					cmd := exec.CommandContext(ctx, helper, fb, "TEST", "1")
+					pipe, err := cmd.StdoutPipe()
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer pipe.Close()
+					if err := cmd.Run(); err == nil {
+						t.Fatal("helper finished writing to an undrained pipe")
+					}
+					if status, ok := cmd.ProcessState.Sys().(syscall.WaitStatus); !ok || status.Signal() != syscall.SIGALRM {
+						t.Fatalf("expected frame deadline, got %v", cmd.ProcessState)
+					}
+				})
+			}
 		})
 	}
 }

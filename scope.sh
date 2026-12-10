@@ -52,15 +52,6 @@ await_receiver() {
   return "$result";
 };
 
-transfer() {
-  (emit RLE 768000 B64 && exec "$tmp/helper" "$fb" 64) & encoder=$!;
-  start_timer "$1" "$encoder";
-  result=0;
-  wait "$encoder" || result=1;
-  stop_timer;
-  return "$result";
-};
-
 exec 3<&0;
 time_left() {
   read -r now rest < "$clock" || fail 'cannot read uptime';
@@ -81,8 +72,7 @@ while [ "$frames" -eq 0 ] || [ "$i" -lt "$frames" ]; do
     fail 'receiver did not request the next frame';
   fi;
   time_left "$deadline" || break;
-  transfer "$left" || fail 'frame transfer failed or timed out';
-  bounded_emit 1 END || exit 1;
+  "$tmp/helper" "$fb" "$tag" "$left" || fail 'frame transfer failed or timed out';
   i=$((i + 1));
 done;
 bounded_emit 1 DONE "$i";

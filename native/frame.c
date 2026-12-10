@@ -28,8 +28,19 @@ static const u16 *map_frame(const char *path)
     return (unsigned long)p >= (unsigned long)-4095 ? 0 : (const u16 *)p;
 }
 static long emit(const u8 *p, unsigned n) { return call(4, 1, (long)p, n, 0, 0, 0); }
+static int arm_timeout(unsigned seconds)
+{
+    /* ARM EABI: ITIMER_REAL delivers SIGALRM, including during blocked writes. */
+    const long timer[4] = {0, 0, seconds, 0};
+    static const unsigned action[5]; /* SIG_DFL */
+    const unsigned mask[2] = {1u << (14 - 1), 0};
+    return call(174, 14, (long)action, 0, 8, 0, 0) < 0 ||
+           call(175, 1, (long)mask, 0, 8, 0, 0) < 0 || /* SIG_UNBLOCK */
+           call(104, 0, (long)timer, 0, 0, 0, 0) < 0;
+}
 #else
 #include <fcntl.h>
+#include <signal.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -44,6 +55,14 @@ static const u16 *map_frame(const char *path)
     return p == MAP_FAILED ? 0 : p;
 }
 static long emit(const u8 *p, unsigned n) { return write(1, p, n); }
+static int arm_timeout(unsigned seconds)
+{
+    sigset_t mask;
+    if (signal(SIGALRM, SIG_DFL) == SIG_ERR || sigemptyset(&mask) ||
+        sigaddset(&mask, SIGALRM) || sigprocmask(SIG_UNBLOCK, &mask, 0)) return 1;
+    alarm(seconds);
+    return 0;
+}
 #endif
 
 static void put(unsigned v, unsigned n)
@@ -140,6 +159,30 @@ static void gzip_runs(unsigned n)
     word(n * 4);
 }
 
+static int send_all(const u8 *p, unsigned size)
+{
+    while (size) {
+        long n = emit(p, size);
+        if (n <= 0) return 1;
+        p += n;
+        size -= n;
+    }
+    return 0;
+}
+
+static int marker(const char *tag, const char *suffix, unsigned suffix_len)
+{
+    u8 line[96];
+    unsigned n = 0;
+    line[n++] = '\n';
+    for (unsigned i = 0; tag[i]; i++) {
+        if (i == 64) return 1;
+        line[n++] = tag[i];
+    }
+    for (unsigned i = 0; i < suffix_len; i++) line[n++] = suffix[i];
+    return send_all(line, n);
+}
+
 static int send_base64(void)
 {
     static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -159,18 +202,21 @@ static int send_base64(void)
             }
             text[used++] = '\n';
         }
-        for (unsigned sent = 0; sent < used;) {
-            long n = emit(text + sent, used - sent);
-            if (n <= 0) return 1;
-            sent += n;
-        }
+        if (send_all(text, used)) return 1;
     }
     return 0;
 }
 
 int frame_main(int argc, char **argv)
 {
-    if (argc != 3 || argv[2][0] != '6' || argv[2][1] != '4' || argv[2][2]) return 2;
+    if (argc != 4) return 2;
+    unsigned seconds = 0;
+    for (const char *p = argv[3]; *p; p++) {
+        if (*p < '0' || *p > '9') return 2;
+        seconds = seconds * 10 + (*p - '0');
+        if (seconds > 600) return 2;
+    }
+    if (!seconds || arm_timeout(seconds)) return 2;
     const volatile u16 *fb = map_frame(argv[1]);
     if (!fb) return 1;
     unsigned n = 0;
@@ -180,7 +226,8 @@ int frame_main(int argc, char **argv)
         runs[n++] = count | (color << 16);
     }
     gzip_runs(n);
-    return send_base64();
+    static const char header[] = " RLE 768000 B64\n", end[] = " END\n";
+    return marker(argv[2], header, sizeof header - 1) || send_base64() || marker(argv[2], end, sizeof end - 1);
 }
 
 #ifdef __arm__

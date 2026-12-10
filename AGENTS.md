@@ -9,7 +9,7 @@ You are permitted to execute as `root` on any hantek dso2000 series device
 - Use the already-installed USB console mod. Launch the streamer on demand from the Go CLI. Session limits are optional; the streamer may run indefinitely only while the CLI keeps requesting frames. If the streamer does not release the console, rebooting is acceptable for the PoC.
 - Scope access is limited to the authorized Hantek device. Have the operator perform steps that require root.
 - For hardware smoke tests, start with one frame and a three-second capture limit (`-frames 1 -seconds 3`). Use longer runs only after a frame saves successfully.
-- Require a fresh host request before streaming each frame. Keep the receiver timeout and the frame transfer deadline enforced on the scope so the shell recovers even if the CLI disappears.
+- Require a fresh host request before streaming each frame. The shell bounds the wait for a request, and the native helper bounds the frame transfer, including blocked console writes.
 - Keep frame transport lossless and preserve every requested frame number. Use `-stats` for production throughput and benchmark on the same display contents.
 - Keep streamer upload lines below the BusyBox line-editor limit, counting shell quoting and the terminator. Wait for an acknowledgement before sending the next line. Verify codec availability on the scope before relying on it.
 - The native encoder is the only capture method. Build `frame-arm` for ARMv5TE soft-float beside `dso-mirror` and upload it only for the current capture. Keep the helper in the streamer's temporary directory; it writes base64 directly to the console.
