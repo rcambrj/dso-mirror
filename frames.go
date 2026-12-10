@@ -25,6 +25,7 @@ const (
 	maxRuns   = width * height * 4
 )
 
+// raw is valid until the output callback returns.
 type frameOutput func(seq int, raw []byte, requestedAt time.Time) error
 
 func receive(r io.Reader, tag string, snapshot bool, onReady func(), request func(int) error, save frameOutput, timing *frameTiming) (saved int, err error) {
@@ -38,6 +39,9 @@ func receive(r io.Reader, tag string, snapshot bool, onReady func(), request fun
 	s.Buffer(make([]byte, 4096), encSize+4096)
 	prefix := tag + " "
 	var payload []byte
+	var payloadBuf []byte
+	var decoder frameDecoder
+	var pixels [2][]byte
 	ready, requested := false, false
 	var consoleTail string
 	n, seq := 0, 0
@@ -82,7 +86,13 @@ func receive(r io.Reader, tag string, snapshot bool, onReady func(), request fun
 			sample.reply = time.Since(sent)
 			measured = &sample
 		}
-		data, err := decodePayload(payload, measured)
+		slot := n % len(pixels)
+		if pixels[slot] == nil {
+			pixels[slot] = make([]byte, frameSize)
+		}
+		// Decode into the other buffer while the previous frame is publishing.
+		data := pixels[slot]
+		err := decoder.decode(payload, data, measured)
 		if err != nil {
 			return fmt.Errorf("frame %d: %w", n+1, err)
 		}
@@ -134,13 +144,16 @@ func receive(r io.Reader, tag string, snapshot bool, onReady func(), request fun
 				}
 			case kind == "RLE" && format == "768000 B64" && requested:
 				requested = false
-				payload = make([]byte, 0, 32*1024)
+				if payloadBuf == nil {
+					payloadBuf = make([]byte, 0, 32*1024)
+				}
+				payload = payloadBuf[:0]
 			case marker == "END" && payload != nil:
 				if err := complete(); err != nil {
 					return saved, err
 				}
 				n++
-				payload = nil
+				payloadBuf, payload = payload, nil
 				if err := requestNext(); err != nil {
 					return saved, err
 				}
@@ -177,66 +190,83 @@ func receive(r io.Reader, tag string, snapshot bool, onReady func(), request fun
 	return saved, fmt.Errorf("read scope stream: %w", err)
 }
 
-func decodePayload(payload []byte, timing *frameTiming) ([]byte, error) {
+type frameDecoder struct {
+	packed []byte
+	source bytes.Reader
+	gzip   *gzip.Reader
+	runs   bytes.Buffer
+}
+
+func (d *frameDecoder) decode(payload, raw []byte, timing *frameTiming) error {
 	var start time.Time
 	if timing != nil {
 		start = time.Now()
 	}
-	packed, err := base64.StdEncoding.Strict().AppendDecode(nil, payload)
+	packed, err := base64.StdEncoding.Strict().AppendDecode(d.packed[:0], payload)
 	if timing != nil {
 		timing.armor = time.Since(start)
 		start = time.Now()
 	}
 	if err != nil {
-		return nil, fmt.Errorf("invalid base64 payload: %w", err)
+		return fmt.Errorf("invalid base64 payload: %w", err)
 	}
-	source := bytes.NewReader(packed)
-	z, err := gzip.NewReader(source)
+	d.packed = packed
+	d.source.Reset(packed)
+	if d.gzip == nil {
+		d.gzip, err = gzip.NewReader(&d.source)
+	} else {
+		err = d.gzip.Reset(&d.source)
+	}
 	if err != nil {
-		return nil, fmt.Errorf("invalid gzip payload: %w", err)
+		return fmt.Errorf("invalid gzip payload: %w", err)
 	}
-	defer z.Close()
-	z.Multistream(false)
-	runs, err := io.ReadAll(io.LimitReader(z, maxRuns+1))
+	d.gzip.Multistream(false)
+	d.runs.Reset()
+	_, err = d.runs.ReadFrom(io.LimitReader(d.gzip, maxRuns+1))
 	if err != nil {
-		return nil, fmt.Errorf("invalid gzip payload: %w", err)
+		return fmt.Errorf("invalid gzip payload: %w", err)
 	}
-	if len(runs) > maxRuns {
-		return nil, fmt.Errorf("RGB565 run data exceeds the decoded size limit")
+	if d.runs.Len() > maxRuns {
+		return fmt.Errorf("RGB565 run data exceeds the decoded size limit")
 	}
-	if source.Len() != 0 {
-		return nil, fmt.Errorf("unexpected data after gzip member")
+	if d.source.Len() != 0 {
+		return fmt.Errorf("unexpected data after gzip member")
 	}
-	raw, err := decodeRuns(runs)
-	if err != nil {
-		return nil, err
+	if err := decodeRuns(d.runs.Bytes(), raw); err != nil {
+		return err
 	}
 	if timing != nil {
 		timing.inflate = time.Since(start)
 	}
-	return raw, nil
+	return nil
 }
 
-func decodeRuns(runs []byte) ([]byte, error) {
+func decodeRuns(runs, raw []byte) error {
 	if len(runs)%4 != 0 || len(runs) > maxRuns {
-		return nil, fmt.Errorf("invalid RGB565 run data length %d", len(runs))
+		return fmt.Errorf("invalid RGB565 run data length %d", len(runs))
 	}
-	raw := make([]byte, frameSize)
 	var pos int
 	for i := 0; i < len(runs); i += 4 {
 		count := int(binary.LittleEndian.Uint16(runs[i:]))
 		end := pos + count*2
 		if count == 0 || end > len(raw) {
-			return nil, fmt.Errorf("invalid RGB565 run length %d at pixel %d", count, pos/2)
+			return fmt.Errorf("invalid RGB565 run length %d at pixel %d", count, pos/2)
+		}
+		if count >= 4 {
+			pixel := uint64(binary.LittleEndian.Uint16(runs[i+2:]))
+			quad := pixel * 0x0001000100010001
+			for ; pos <= end-8; pos += 8 {
+				binary.LittleEndian.PutUint64(raw[pos:], quad)
+			}
 		}
 		for ; pos < end; pos += 2 {
 			raw[pos], raw[pos+1] = runs[i+2], runs[i+3]
 		}
 	}
 	if pos != len(raw) {
-		return nil, fmt.Errorf("RGB565 runs cover %d of %d pixels", pos/2, len(raw)/2)
+		return fmt.Errorf("RGB565 runs cover %d of %d pixels", pos/2, len(raw)/2)
 	}
-	return raw, nil
+	return nil
 }
 
 func savePNG(path string, raw []byte, swap bool) error {
@@ -261,7 +291,7 @@ type pngScratch struct {
 	buffer *png.EncoderBuffer
 }
 
-func (s *pngScratch) Get() *png.EncoderBuffer { return s.buffer }
+func (s *pngScratch) Get() *png.EncoderBuffer  { return s.buffer }
 func (s *pngScratch) Put(b *png.EncoderBuffer) { s.buffer = b }
 
 var pngScratchPool = sync.Pool{New: func() any {

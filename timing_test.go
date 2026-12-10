@@ -40,9 +40,11 @@ func BenchmarkViewerPhases(b *testing.B) {
 	payload := base64.StdEncoding.AppendEncode(nil, packed)
 	b.Run("receive", func(b *testing.B) {
 		var armor, inflate time.Duration
+		var decoder frameDecoder
+		pixels := make([]byte, frameSize)
 		for b.Loop() {
 			var sample frameTiming
-			if _, err := decodePayload(payload, &sample); err != nil {
+			if err := decoder.decode(payload, pixels, &sample); err != nil {
 				b.Fatal(err)
 			}
 			armor += sample.armor
