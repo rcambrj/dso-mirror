@@ -220,25 +220,32 @@ static int send_all(const u8 *p, unsigned size)
     return 0;
 }
 
-static int marker(const char *tag, const char *suffix, unsigned suffix_len)
+static unsigned format_marker(u8 *line, const char *tag, const char *suffix, unsigned suffix_len)
 {
-    u8 line[128];
     unsigned n = 0;
     line[n++] = '\n';
     /* frame_main has already checked the tag length. */
     for (unsigned i = 0; tag[i]; i++) line[n++] = tag[i];
     for (unsigned i = 0; i < suffix_len; i++) line[n++] = suffix[i];
-    return send_all(line, n);
+    return n;
 }
 
-static int send_base64(void)
+static int marker(const char *tag, const char *suffix, unsigned suffix_len)
+{
+    u8 line[128];
+    return send_all(line, format_marker(line, tag, suffix, suffix_len));
+}
+
+static int send_base64(const char *tag)
 {
     static const char alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    enum { columns = 1024 };
-    u8 text[4 * (columns + 1)];
+    static const char header[] = " RLE 768000 B64\n", trailer[] = " END\n";
+    enum { columns = 1024, batch_lines = 16 };
+    u8 text[batch_lines * (columns + 1) + 2 * 128];
+    /* Keep both markers in the same writes as their adjacent payload. */
+    unsigned used = format_marker(text, tag, header, sizeof header - 1);
     for (unsigned i = 0; i < out;) {
-        unsigned used = 0;
-        while (used < sizeof text && i < out) {
+        for (unsigned row = 0; row < batch_lines && i < out; row++) {
             unsigned end = i + columns / 4 * 3;
             if (end > out) end = out;
             while (i + 2 < end) {
@@ -258,7 +265,9 @@ static int send_base64(void)
             }
             text[used++] = '\n';
         }
+        if (i == out) used += format_marker(text + used, tag, trailer, sizeof trailer - 1);
         if (send_all(text, used)) return 1;
+        used = 0;
     }
     return 0;
 }
@@ -382,8 +391,7 @@ static int send_frame(const volatile u32 *fb, const char *tag)
         if (i == n) return marker(tag, " SAME\n", 6);
     }
     gzip_runs(n);
-    static const char header[] = " RLE 768000 B64\n", end[] = " END\n";
-    if (marker(tag, header, sizeof header - 1) || send_base64() || marker(tag, end, sizeof end - 1)) return 1;
+    if (send_base64(tag)) return 1;
     u32 *tmp = previous;
     previous = runs;
     runs = tmp;
