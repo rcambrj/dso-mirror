@@ -9,16 +9,14 @@ nix develop path:.
 sh native/build.sh frame-arm
 go build -o dso-mirror .
 ./dso-mirror -list
-./dso-mirror -port /dev/cu.usbmodem21201 -frames 1 -seconds 3
+./dso-mirror -port /dev/cu.usbmodem21201 -snapshot waveform.png -receiver-timeout 3
 ```
 
 Keep `frame-arm` beside `dso-mirror`. Both live viewing and single snapshots use it automatically. Choose the scope's port (`/dev/cu.usbmodem…` on macOS, `/dev/ttyACM…` on Linux, or `COM…` on Windows). Close other serial tools before opening the port. At the scope's login prompt, the CLI sends `root` by default; override it with `-username NAME`. Use `-login=false` to require an already-open shell.
 
-Live capture runs until you press Ctrl+C by default. Set `-frames N` or `-seconds N` to stop capture automatically; `0` disables either limit. The live viewer keeps the latest frame in memory. If the colors are reversed compared with the scope, pass `-swap-rb=false`.
+Press Ctrl+C to stop the live viewer. It keeps the latest frame in memory. If the colors are reversed compared with the scope, pass `-swap-rb=false`.
 
-Both modes capture the first image, then deliver a new frame only when the pixels differ from the last delivered image. The scope acknowledges unchanged snapshots without compressing or sending an image. There is no fixed FPS cap. `-frames N` counts delivered images, so use `-seconds` to bound a capture of a static display.
-
-At the `-seconds` cutoff, the scope stops accepting requests and finishes any frame already in progress, subject to `-receiver-timeout`.
+Live capture delivers the first image, then delivers a new frame only when the pixels differ from the last delivered image. The scope acknowledges unchanged snapshots without compressing or sending an image. There is no fixed FPS cap.
 
 If the streamer doesn't start within three seconds of launch, the CLI reports the last console output as `console tail`. Include that text when reporting a startup failure. If the shell is waiting at a continuation prompt (`> `), return it to its main prompt or reboot the scope before retrying.
 
@@ -28,7 +26,7 @@ If the streamer doesn't start within three seconds of launch, the CLI reports th
 ./dso-mirror -port /dev/cu.usbmodem21201
 ```
 
-Open <http://127.0.0.1:37620/>. The viewer shows the latest available frame as it arrives, without writing PNGs to disk. If you set a frame or time limit, the CLI releases the serial port when capture ends and keeps the last image available until you press Ctrl+C. The latest image is also available directly at `/frame.png` (HTTP 204 until the first frame).
+Open <http://127.0.0.1:37620/>. The viewer shows the latest available frame as it arrives, without writing PNGs to disk. The latest image is also available directly at `/frame.png` (HTTP 204 until the first frame).
 
 Use `-listen 127.0.0.1:8081` to choose another port. The viewer uses plain HTTP without authentication; keep it on loopback unless you intend to share the scope display on a trusted network.
 
@@ -53,7 +51,7 @@ The snapshot is a lossless PNG. An existing file at the chosen path is replaced 
 Use `-stats` for startup times, delivered FPS, skipped snapshots, serial bytes and mean per-frame timing (request-to-reply, base64 decode, inflate and run expansion, and output). After the one-frame smoke test, benchmark viewer throughput with:
 
 ```sh
-./dso-mirror -port /dev/cu.usbmodem21201 -stats -frames 8 -seconds 30
+./dso-mirror -port /dev/cu.usbmodem21201 -stats
 ```
 
 An eight-frame DSO2D15 web benchmark with a live trace measured **1.41 fps** and **617 ms** mean request-to-reply with the native encoder, versus **0.86 fps** and **1,111 ms** with the former shell encoder. Publishing each PNG took about **6 ms**. The browser polls 100 ms after each completed request; browser polling, decode, and paint aren't included in CLI stats.
@@ -86,7 +84,7 @@ With change-driven capture, a 10-second live run delivered **94 frames** and ski
 
 The host uploads the streamer and `frame-arm` for each session. It probes for `base64 -d` and `uudecode -o -` for compact uploads, with octal escapes as a fallback. The helper maps `/dev/fb0` once per session and encodes each requested frame as lossless RGB565 runs compressed with fixed-Huffman gzip, inspired by [dsomod's live-screen compression](https://raw.githubusercontent.com/smhgzll/hantek_dso2000_custom_firmware/main/workspace/custom_fw/src/dsomod/web.c). The streamer checks for an 800 × 480 little-endian RGB565 display with 1600-byte rows and no panning. The helper bounds the wait for each request and writes frame markers and wrapped base64 directly to the USB console, with a deadline even if a write stalls. The shell removes the temporary helper when the streamer exits. Rebuild both binaries together when updating the capture protocol.
 
-There are no scope-side files to install and no startup changes. The CLI requests one frame at a time. If the CLI quits or stops responding, the streamer waits at most `-receiver-timeout` seconds (default `5`) for its next request, or less if the `-seconds` cutoff comes first. The same timeout caps a stalled frame transfer; raise it if your connection needs longer per frame. After interrupting capture, allow that timeout before reconnecting. In web mode the CLI is the receiver, so closing the browser tab does not stop capture. If the console remains stuck, reboot the scope. See [AGENTS.md](AGENTS.md) for the device rules.
+There are no scope-side files to install and no startup changes. The CLI requests one frame at a time. If the CLI quits or stops responding, the streamer waits at most `-receiver-timeout` seconds (default `5`) for its next request. The same timeout caps a stalled frame transfer; raise it if your connection needs longer per frame. After interrupting capture, allow that timeout before reconnecting. In web mode the CLI is the receiver, so closing the browser tab does not stop capture. If the console remains stuck, reboot the scope. See [AGENTS.md](AGENTS.md) for the device rules.
 
 ## Verification
 
@@ -94,4 +92,4 @@ There are no scope-side files to install and no startup changes. The CLI request
 nix develop path:. --command go test -timeout 5s ./...
 ```
 
-The tests exercise the shell streamer against a simulated framebuffer and verify that the viewer serves the latest PNG. For the DSO2D15 hardware check, start with `-frames 1 -seconds 3`, compare the capture with the panel, and verify the shell returns after capture. In web mode, check that the final frame remains available after capture ends.
+The tests exercise the shell streamer against a simulated framebuffer and verify that the viewer serves the latest PNG. For the DSO2D15 hardware check, start with `-snapshot waveform.png -receiver-timeout 3`, compare the capture with the panel, and verify the shell returns after capture. For a live-view test, check that `/frame.png` updates when the display changes.

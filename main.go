@@ -54,8 +54,6 @@ func run(ctx context.Context, args []string) error {
 	fs := flag.NewFlagSet("dso-mirror", flag.ContinueOnError)
 	portName := fs.String("port", "", "CDC-ACM port (e.g. /dev/cu.usbmodem21201 or COM4)")
 	list := fs.Bool("list", false, "list serial ports without opening them")
-	frames := fs.Int("frames", 0, "maximum number of frames (0 for unlimited, up to 10000)")
-	seconds := fs.Int("seconds", 0, "scope capture time limit in seconds (0 for unlimited, up to 600)")
 	receiverTimeout := fs.Int("receiver-timeout", 5, "seconds to wait for a frame request or transfer (1–600)")
 	stats := fs.Bool("stats", false, "report startup and capture timings and serial bytes")
 	snapshot := fs.String("snapshot", "", "save one PNG to this path and exit")
@@ -79,18 +77,10 @@ func run(ctx context.Context, args []string) error {
 	if *portName == "" {
 		return errors.New("select the oscilloscope with -port; use -list to see serial ports")
 	}
-	if *frames < 0 || *frames > 10000 || *seconds < 0 || *seconds > 600 {
-		return errors.New("-frames must be 0–10000 and -seconds must be 0–600")
-	}
 	if *receiverTimeout < 1 || *receiverTimeout > 600 {
 		return errors.New("-receiver-timeout must be 1–600 seconds")
 	}
-	if *snapshot != "" {
-		if *frames > 1 {
-			return errors.New("-snapshot saves only one frame")
-		}
-		*frames = 1
-	} else if *listen == "" {
+	if *snapshot == "" && *listen == "" {
 		return errors.New("-listen must be a host:port address")
 	}
 	exe, err := os.Executable()
@@ -115,13 +105,12 @@ func run(ctx context.Context, args []string) error {
 		}
 	}
 
-	startCapture := func(ctx context.Context, publish func(int, []byte) error) error {
-		return capture(ctx, *portName, user, *frames, *seconds, *receiverTimeout, *stats, helper, publish)
-	}
 	if *snapshot == "" {
-		return serveViewer(ctx, *listen, *swap, startCapture)
+		return serveViewer(ctx, *listen, *swap, func(ctx context.Context, publish func(int, []byte) error) error {
+			return capture(ctx, *portName, user, 0, *receiverTimeout, *stats, helper, publish)
+		})
 	}
-	return startCapture(ctx, func(_ int, raw []byte) error {
+	return capture(ctx, *portName, user, 1, *receiverTimeout, *stats, helper, func(_ int, raw []byte) error {
 		if err := savePNG(*snapshot, raw, *swap); err != nil {
 			return err
 		}
@@ -130,7 +119,7 @@ func run(ctx context.Context, args []string) error {
 	})
 }
 
-func capture(ctx context.Context, portName, user string, frames, seconds, receiverTimeout int, stats bool, helper []byte, publish func(int, []byte) error) error {
+func capture(ctx context.Context, portName, user string, frames, receiverTimeout int, stats bool, helper []byte, publish func(int, []byte) error) error {
 	openStart := time.Now()
 	port, err := serial.Open(portName, &serial.Mode{BaudRate: 115200})
 	if err != nil {
@@ -161,20 +150,17 @@ func capture(ctx context.Context, portName, user string, frames, seconds, receiv
 		return err
 	}
 	streamStart, streamBytes := time.Now(), source.bytes
-	cmd := scopeCommand(tag, frames, seconds, receiverTimeout, "/dev/fb0", "/sys/class/graphics/fb0")
+	cmd := scopeCommand(tag, frames, 0, receiverTimeout, "/dev/fb0", "/sys/class/graphics/fb0")
 	if err := writeConsole(port, cmd); err != nil {
 		return err
 	}
 	startup, cancelStartup := context.WithTimeout(ctx, 3*time.Second)
 	defer cancelStartup()
-	streamCtx := ctx
-	cancelStream := func() {}
-	defer func() { cancelStream() }()
 	cancelRead := func() {}
 	defer func() { cancelRead() }()
 	resetReadDeadline := func() {
 		cancelRead()
-		source.ctx, cancelRead = context.WithTimeout(streamCtx, time.Duration(receiverTimeout+2)*time.Second)
+		source.ctx, cancelRead = context.WithTimeout(ctx, time.Duration(receiverTimeout+2)*time.Second)
 	}
 	source.ctx = startup
 	var timing *frameTiming
@@ -184,9 +170,6 @@ func capture(ctx context.Context, portName, user string, frames, seconds, receiv
 	var ready time.Time
 	n, err := receive(reader, tag, frames, func() {
 		ready = time.Now()
-		if seconds > 0 {
-			streamCtx, cancelStream = context.WithTimeout(ctx, time.Duration(seconds+receiverTimeout+2)*time.Second)
-		}
 		cancelStartup()
 	}, func(n int) error {
 		resetReadDeadline()
