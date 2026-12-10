@@ -188,7 +188,7 @@ func capture(ctx context.Context, portName, user string, snapshot bool, receiver
 		if !ready.IsZero() {
 			fmt.Printf("Launch to READY %.3fs\n", ready.Sub(streamStart).Seconds())
 		}
-		timing.report()
+		timing.report(n)
 	}
 	return err
 }

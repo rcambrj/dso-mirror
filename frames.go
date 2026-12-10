@@ -99,7 +99,6 @@ func receive(r io.Reader, tag string, snapshot bool, onReady func(), request fun
 				return
 			}
 			if timing != nil {
-				timing.count++
 				timing.reply += sample.reply
 				timing.armor += sample.armor
 				timing.inflate += sample.inflate
@@ -132,7 +131,7 @@ func receive(r io.Reader, tag string, snapshot bool, onReady func(), request fun
 				if err := requestNext(); err != nil {
 					return saved, err
 				}
-			case kind == "RLE" && format == "768000 B64" && requested && payload == nil:
+			case kind == "RLE" && format == "768000 B64" && requested:
 				requested = false
 				payload = make([]byte, 0, 32*1024)
 			case marker == "END" && payload != nil:
@@ -144,7 +143,7 @@ func receive(r io.Reader, tag string, snapshot bool, onReady func(), request fun
 				if err := requestNext(); err != nil {
 					return saved, err
 				}
-			case marker == "DONE 1" && snapshot && n == 1 && payload == nil:
+			case marker == "DONE 1" && snapshot && n == 1:
 				return saved, nil
 			default:
 				return saved, fmt.Errorf("unexpected scope marker %q", marker)

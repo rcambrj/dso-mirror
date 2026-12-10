@@ -149,8 +149,8 @@ func testScopeCommand(t *testing.T, oneShot bool, helper []byte, decoder helperD
 	if n != wantFrames || requests != wantRequests {
 		t.Fatalf("received %d frames after %d requests: %v", n, requests, err)
 	}
-	if timing.count != n || timing.unchanged != n-1 {
-		t.Fatalf("timed %d frames and skipped %d duplicates, want %d and %d", timing.count, timing.unchanged, n, n-1)
+	if timing.unchanged != n-1 {
+		t.Fatalf("skipped %d duplicates, want %d", timing.unchanged, n-1)
 	}
 	if got := strings.Count(transcript.String(), "\n"+tag+" RLE "); got != wantFrames {
 		t.Fatalf("received %d full-frame markers, want %d", got, wantFrames)

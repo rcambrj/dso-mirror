@@ -23,10 +23,8 @@ bounded_emit() {
   budget=$1; shift;
   (emit "$@") & marker=$!;
   start_timer "$budget" "$marker";
-  result=0;
-  wait "$marker" 2>/dev/null || result=1;
+  wait "$marker" 2>/dev/null;
   stop_timer;
-  return "$result";
 };
 
 command -v sleep >/dev/null 2>&1 || { emit ERROR 'missing sleep'; exit 1; };

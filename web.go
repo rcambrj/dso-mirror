@@ -69,7 +69,6 @@ func serveViewer(ctx context.Context, address string, swap bool, capture func(co
 	if err != nil {
 		return fmt.Errorf("listen for web viewer: %w", err)
 	}
-	defer listener.Close()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	v := &viewer{state: "capturing"}
