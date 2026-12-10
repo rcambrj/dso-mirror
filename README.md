@@ -31,6 +31,8 @@ If the streamer doesn't start within three seconds of launch, the CLI reports th
 
 Open <http://127.0.0.1:37620/>. The browser waits for the next published frame via HTTP long polling and displays the newest available image. A request returns after 1.5 seconds if nothing changes. The latest image is also available immediately at `/frame.png` (HTTP 204 until the first frame).
 
+The viewer refreshes FPS and peak capture latency once a second. Peak latency is the highest USB request-to-PNG publish time among frames the viewer received in the preceding second. Browser delivery and rendering are separate.
+
 Use `-listen 127.0.0.1:8080` to choose another port. The viewer uses plain HTTP without authentication; keep it on loopback unless you intend to share the scope display on a trusted network.
 
 ## Save one snapshot

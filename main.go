@@ -110,11 +110,11 @@ func run(ctx context.Context, args []string) error {
 	}
 
 	if *snapshot == "" {
-		return serveViewer(ctx, *listen, *swap, func(ctx context.Context, publish func(int, []byte) error) error {
+		return serveViewer(ctx, *listen, *swap, func(ctx context.Context, publish frameOutput) error {
 			return capture(ctx, *portName, user, false, *receiverTimeout, *stats, helper, publish)
 		})
 	}
-	return capture(ctx, *portName, user, true, *receiverTimeout, *stats, helper, func(_ int, raw []byte) error {
+	return capture(ctx, *portName, user, true, *receiverTimeout, *stats, helper, func(_ int, raw []byte, _ time.Time) error {
 		if err := savePNG(*snapshot, raw, *swap); err != nil {
 			return err
 		}
@@ -123,7 +123,7 @@ func run(ctx context.Context, args []string) error {
 	})
 }
 
-func capture(ctx context.Context, portName, user string, snapshot bool, receiverTimeout int, stats bool, helper []byte, publish func(int, []byte) error) error {
+func capture(ctx context.Context, portName, user string, snapshot bool, receiverTimeout int, stats bool, helper []byte, publish frameOutput) error {
 	openStart := time.Now()
 	port, err := serial.Open(portName, &serial.Mode{BaudRate: 115200})
 	if err != nil {

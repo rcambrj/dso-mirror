@@ -5,6 +5,7 @@ import (
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -29,13 +30,16 @@ func TestViewerServesLatestFrame(t *testing.T) {
 		t.Fatalf("before first frame: status %d, headers %v", res.Code, res.Header())
 	}
 	raw := make([]byte, frameSize)
-	if err := v.publish(1, raw, true); err != nil {
+	if err := v.publish(1, raw, true, time.Now().Add(-75*time.Millisecond)); err != nil {
 		t.Fatal(err)
 	}
 	first := get("/frame.png", "")
 	etag := first.Header().Get("ETag")
 	if first.Code != http.StatusOK || etag == "" || first.Header().Get("Content-Type") != "image/png" {
 		t.Fatalf("first frame: status %d, headers %v", first.Code, first.Header())
+	}
+	if ms, err := strconv.Atoi(first.Header().Get("X-Capture-Latency-Ms")); err != nil || ms < 75 {
+		t.Fatalf("capture latency: %q", first.Header().Get("X-Capture-Latency-Ms"))
 	}
 	img, err := png.Decode(first.Body)
 	if err != nil {
@@ -48,7 +52,7 @@ func TestViewerServesLatestFrame(t *testing.T) {
 		t.Fatalf("unchanged frame: status %d, body size %d", res.Code, res.Body.Len())
 	}
 	raw[0] = 31
-	if err := v.publish(2, raw, true); err != nil {
+	if err := v.publish(2, raw, true, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	last := get("/frame.png", etag)
@@ -96,7 +100,7 @@ func TestViewerLongPoll(t *testing.T) {
 		}
 	}
 	first := wait("/frame.png?after=0")
-	if err := v.publish(1, make([]byte, frameSize), true); err != nil {
+	if err := v.publish(1, make([]byte, frameSize), true, time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	check(first, http.StatusOK, "1", "capturing")

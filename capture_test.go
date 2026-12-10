@@ -127,7 +127,7 @@ func testScopeCommand(t *testing.T, oneShot bool, helper []byte) {
 			}
 		}
 		return requestFrame(ctx, shellInput{in}, tag, n)
-	}, func(n int, data []byte) error {
+	}, func(n int, data []byte, _ time.Time) error {
 		if !bytes.Equal(data, snapshot(n)) {
 			return fmt.Errorf("frame payload differs from framebuffer")
 		}
@@ -197,7 +197,7 @@ func TestReceiveOverlapsOutputAndStopsOnFailure(t *testing.T) {
 			close(requested)
 		}
 		return nil
-	}, func(seq int, _ []byte) error {
+	}, func(seq int, _ []byte, _ time.Time) error {
 		if seq != 1 {
 			return fmt.Errorf("published frame %d after the output failure", seq)
 		}
@@ -215,7 +215,7 @@ func TestReceiveOverlapsOutputAndStopsOnFailure(t *testing.T) {
 
 func TestRejectTruncatedFrame(t *testing.T) {
 	wire := "TEST READY 2\nTEST RLE 768000 B64\nAAAA\nTEST END\nTEST DONE 1\n"
-	n, err := receive(strings.NewReader(wire), "TEST", true, func() {}, func(int) error { return nil }, func(int, []byte) error {
+	n, err := receive(strings.NewReader(wire), "TEST", true, func() {}, func(int) error { return nil }, func(int, []byte, time.Time) error {
 		t.Fatal("truncated frame reached the PNG writer")
 		return nil
 	}, nil)

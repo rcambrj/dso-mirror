@@ -54,7 +54,7 @@ func BenchmarkViewerPhases(b *testing.B) {
 	b.Run("publish", func(b *testing.B) {
 		var v viewer
 		for b.Loop() {
-			if err := v.publish(1, raw, true); err != nil {
+			if err := v.publish(1, raw, true, time.Now()); err != nil {
 				b.Fatal(err)
 			}
 		}

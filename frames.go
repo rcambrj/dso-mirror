@@ -24,7 +24,9 @@ const (
 	maxRuns   = width * height * 4
 )
 
-func receive(r io.Reader, tag string, snapshot bool, onReady func(), request func(int) error, save func(int, []byte) error, timing *frameTiming) (saved int, err error) {
+type frameOutput func(seq int, raw []byte, requestedAt time.Time) error
+
+func receive(r io.Reader, tag string, snapshot bool, onReady func(), request func(int) error, save frameOutput, timing *frameTiming) (saved int, err error) {
 	s := bufio.NewScanner(r)
 	// The helper wraps base64 at 1024 columns. Cap the scanner and the
 	// total size of each frame.
@@ -64,9 +66,7 @@ func receive(r io.Reader, tag string, snapshot bool, onReady func(), request fun
 		if snapshot && n == 1 {
 			return nil
 		}
-		if timing != nil {
-			sent = time.Now()
-		}
+		sent = time.Now()
 		seq++
 		if err := request(seq); err != nil {
 			return fmt.Errorf("request snapshot %d: %w", seq, err)
@@ -89,12 +89,12 @@ func receive(r io.Reader, tag string, snapshot bool, onReady func(), request fun
 			return err
 		}
 		pending = true
-		go func(seq int) {
+		go func(seq int, requestedAt time.Time) {
 			var start time.Time
 			if timing != nil {
 				start = time.Now()
 			}
-			if err := save(seq, data); err != nil {
+			if err := save(seq, data, requestedAt); err != nil {
 				result <- fmt.Errorf("output frame %d: %w", seq, err)
 				return
 			}
@@ -105,7 +105,7 @@ func receive(r io.Reader, tag string, snapshot bool, onReady func(), request fun
 				timing.output += time.Since(start)
 			}
 			result <- nil
-		}(n + 1)
+		}(n+1, sent)
 		return nil
 	}
 	for s.Scan() {

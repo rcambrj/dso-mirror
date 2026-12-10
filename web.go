@@ -27,11 +27,12 @@ type viewer struct {
 	image   []byte
 	etag    string
 	seq     int
+	latency time.Duration
 	state   string
 	changed chan struct{}
 }
 
-func (v *viewer) publish(seq int, raw []byte, swap bool) error {
+func (v *viewer) publish(seq int, raw []byte, swap bool, requestedAt time.Time) error {
 	var image bytes.Buffer
 	if err := writePNG(&image, raw, swap); err != nil {
 		return err
@@ -39,6 +40,7 @@ func (v *viewer) publish(seq int, raw []byte, swap bool) error {
 	etag := fmt.Sprintf(`"%x"`, sha256.Sum256(image.Bytes()))
 	v.mu.Lock()
 	v.image, v.etag, v.seq = image.Bytes(), etag, seq
+	v.latency = time.Since(requestedAt)
 	v.notifyLocked()
 	v.mu.Unlock()
 	return nil
@@ -85,7 +87,7 @@ func (v *viewer) serveFrame(w http.ResponseWriter, r *http.Request) {
 		}
 		v.mu.Lock()
 	}
-	image, etag, seq, state := v.image, v.etag, v.seq, v.state
+	image, etag, seq, state, latency := v.image, v.etag, v.seq, v.state, v.latency
 	v.mu.Unlock()
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Capture-State", state)
@@ -98,6 +100,7 @@ func (v *viewer) serveFrame(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("ETag", etag)
+	w.Header().Set("X-Capture-Latency-Ms", strconv.FormatInt(latency.Round(time.Millisecond).Milliseconds(), 10))
 	http.ServeContent(w, r, "frame.png", time.Time{}, bytes.NewReader(image))
 }
 
@@ -112,7 +115,7 @@ func (v *viewer) handler() http.Handler {
 	return mux
 }
 
-func serveViewer(ctx context.Context, address string, swap bool, capture func(context.Context, func(int, []byte) error) error) error {
+func serveViewer(ctx context.Context, address string, swap bool, capture func(context.Context, frameOutput) error) error {
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return fmt.Errorf("listen for web viewer: %w", err)
@@ -132,7 +135,9 @@ func serveViewer(ctx context.Context, address string, swap bool, capture func(co
 		cancel()
 	}()
 	fmt.Printf("Web viewer: http://%s/\n", listener.Addr())
-	captureErr := capture(ctx, func(seq int, raw []byte) error { return v.publish(seq, raw, swap) })
+	captureErr := capture(ctx, func(seq int, raw []byte, requestedAt time.Time) error {
+		return v.publish(seq, raw, swap, requestedAt)
+	})
 	if captureErr != nil {
 		v.fail()
 	}

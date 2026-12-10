@@ -7,58 +7,86 @@
   body { margin: 1rem auto; padding: 0 1rem; max-width: 800px; color: #eee; background: #17191c; font: 1rem system-ui; }
   img { display: block; width: 100%; height: auto; background: black; }
   img[hidden] { display: none; }
+  .metrics { display: grid; grid-template-columns: minmax(0, 1fr) max-content max-content; gap: 1rem; }
+  .metrics span { white-space: nowrap; }
+  #status { overflow: hidden; text-overflow: ellipsis; }
+  .metrics output { display: inline-block; width: 5ch; text-align: right; font-variant-numeric: tabular-nums; }
 </style>
 <h1>Hantek DSO2000 live screen</h1>
-<p id="status" role="status">Waiting for the first frame…</p>
+<p class="metrics">
+  <span id="status" role="status">Waiting for the first frame…</span>
+  <span>FPS <output id="fps" aria-live="off">—</output></span>
+  <span title="Maximum USB request-to-PNG publish time for frames received in the last second">Max latency <output id="latency" aria-live="off">—</output> ms</span>
+</p>
 <img id="screen" width="800" height="480" alt="Oscilloscope display" hidden>
 <noscript>Enable JavaScript to view live frames, or open <a href="frame.png">the latest image</a>.</noscript>
 <script>
   const screenImage = document.querySelector('#screen');
   const statusText = document.querySelector('#status');
+  const fpsText = document.querySelector('#fps');
+  const latencyText = document.querySelector('#latency');
+  const windowMs = 1000;
   let seq = 0;
   let imageURL;
   let fpsSample;
+  let latencies = [];
+
+  function resetMetrics() {
+    fpsSample = undefined;
+    latencies = [];
+    fpsText.textContent = latencyText.textContent = '—';
+  }
+
+  function refreshMetrics() {
+    const now = performance.now();
+    if (fpsSample) {
+      const fps = (seq - fpsSample.seq) * windowMs / (now - fpsSample.time);
+      fpsText.textContent = fps.toFixed(1);
+      fpsSample = { seq, time: now };
+    }
+    latencies = latencies.filter(sample => now - sample.time < windowMs);
+    latencyText.textContent = latencies.length ? Math.max(...latencies.map(sample => sample.ms)) : '—';
+  }
 
   async function poll() {
     try {
       const response = await fetch(`frame.png?after=${seq}`, { cache: 'no-store' });
+      const nextSeq = Number(response.headers.get('X-Frame-Number'));
+      if (nextSeq < seq) resetMetrics();
       if (response.status === 200) {
         const next = URL.createObjectURL(await response.blob());
         screenImage.src = next;
         screenImage.hidden = false;
         if (imageURL) URL.revokeObjectURL(imageURL);
         imageURL = next;
+        const latency = response.headers.get('X-Capture-Latency-Ms');
+        if (latency !== null) latencies.push({ time: performance.now(), ms: Number(latency) });
       } else if (response.status !== 204) {
         throw new Error('Frame request failed');
       }
       const state = response.headers.get('X-Capture-State');
       if (state === 'failed') {
+        resetMetrics();
         statusText.textContent = 'Capture stopped with an error';
         return;
       }
-      // Sample the delivered-frame sequence, including during idle periods.
-      seq = Number(response.headers.get('X-Frame-Number'));
-      const now = performance.now();
+      seq = nextSeq;
       if (!seq) {
-        fpsSample = undefined;
         statusText.textContent = 'Waiting for the first frame…';
-      } else if (!fpsSample || seq < fpsSample.seq) {
-        fpsSample = { seq, time: now };
-        statusText.textContent = 'Live · measuring FPS…';
-      } else if (now - fpsSample.time >= 1000) {
-        const fps = (seq - fpsSample.seq) * 1000 / (now - fpsSample.time);
-        statusText.textContent = `Live · ${fps.toFixed(1)} FPS`;
-        fpsSample = { seq, time: now };
+      } else if (!fpsSample) {
+        fpsSample = { seq, time: performance.now() };
+        statusText.textContent = 'Live';
       }
     } catch (error) {
       seq = 0;
-      fpsSample = undefined;
+      resetMetrics();
       statusText.textContent = 'Viewer disconnected. Check the CLI output. Retrying…';
       setTimeout(poll, 1000);
       return;
     }
     poll();
   }
+  setInterval(refreshMetrics, windowMs);
   poll();
 </script>
 </html>
