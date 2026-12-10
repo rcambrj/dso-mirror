@@ -16,6 +16,7 @@
   const screenImage = document.querySelector('#screen');
   const statusText = document.querySelector('#status');
   let etag, imageURL;
+  let fpsSample;
 
   async function poll() {
     try {
@@ -32,14 +33,26 @@
         throw new Error('Frame request failed');
       }
       const state = response.headers.get('X-Capture-State');
-      const seq = response.headers.get('X-Frame-Number');
       if (state === 'complete' || state === 'failed') {
-        const message = state === 'complete' ? 'Capture complete' : 'Capture stopped with an error';
-        statusText.textContent = seq ? `${message} · Frame ${seq}` : message;
+        statusText.textContent = state === 'complete' ? 'Capture complete' : 'Capture stopped with an error';
         return;
       }
-      statusText.textContent = seq ? `Live · Frame ${seq}` : 'Waiting for the first frame…';
+      // The sequence advances even when unchanged pixels get a 304 response.
+      const seq = Number(response.headers.get('X-Frame-Number'));
+      const now = performance.now();
+      if (!seq) {
+        fpsSample = undefined;
+        statusText.textContent = 'Waiting for the first frame…';
+      } else if (!fpsSample || seq < fpsSample.seq) {
+        fpsSample = { seq, time: now };
+        statusText.textContent = 'Live · measuring FPS…';
+      } else if (now - fpsSample.time >= 1000) {
+        const fps = (seq - fpsSample.seq) * 1000 / (now - fpsSample.time);
+        statusText.textContent = `Live · ${fps.toFixed(1)} FPS`;
+        fpsSample = { seq, time: now };
+      }
     } catch (error) {
+      fpsSample = undefined;
       statusText.textContent = 'Viewer disconnected. Check the CLI output. Retrying…';
       setTimeout(poll, 1000);
       return;
