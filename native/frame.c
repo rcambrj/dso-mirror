@@ -8,6 +8,8 @@ static u32 runs[pixels];
 static u8 packed[run_bytes * 9 / 8 + 64];
 static u32 head[slots], crc_table[256];
 static u16 codes[288];
+static u16 length_codes[65];
+static u8 length_bits[65], distance_codes[32];
 static unsigned out, bits, nbits;
 
 #ifdef __arm__
@@ -122,6 +124,15 @@ static void init_codes(void)
         else { v = s - 88; n = 8; }
         codes[s] = reverse(v, n) | (n << 9);
     }
+    static const u16 lengths[] = {3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258};
+    for (unsigned i = 1, l = 0; i <= 64; i++) {
+        unsigned len = i * 4;
+        while (len >= lengths[l + 1]) l++;
+        unsigned c = codes[257 + l], n = c >> 9;
+        length_codes[i] = (c & 511) | ((len - lengths[l]) << n);
+        length_bits[i] = n + (l < 8 ? 0 : (l >> 2) - 1);
+    }
+    for (unsigned d = 0; d < 32; d++) distance_codes[d] = reverse(d, 5);
     for (unsigned i = 0; i < 256; i++) {
         u32 c = i;
         for (unsigned j = 0; j < 8; j++) c = (c >> 1) ^ ((0u - (c & 1)) & 0xedb88320u);
@@ -137,18 +148,16 @@ static void symbol(unsigned s)
 
 static void match(unsigned len, unsigned dist)
 {
-    static const u16 lengths[] = {3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258};
-    unsigned l = 28;
-    while (len < lengths[l]) l--;
-    symbol(257 + l);
-    if (l >= 8 && l < 28) put(len - lengths[l], (l >> 2) - 1);
-    unsigned d = 0, base = 1, step = 1;
-    while (dist >= base + step) {
-        base += step;
-        if ((++d & 1) == 0 && d >= 4) step <<= 1;
+    put(length_codes[len], length_bits[len]);
+    unsigned offset = dist - 1;
+    if (offset < 4) {
+        put(distance_codes[offset], 5);
+    } else {
+        /* Each distance range above four has two codes per power of two. */
+        unsigned extra = 30 - __builtin_clz(offset);
+        unsigned d = 2 * extra + (offset >> extra);
+        put(distance_codes[d] | ((offset & ((1u << extra) - 1)) << 5), 5 + extra);
     }
-    put(reverse(d, 5), 5);
-    if (d >= 4) put(dist - base, (d >> 1) - 1);
 }
 
 static void word(u32 v)
@@ -172,7 +181,7 @@ static void gzip_runs(unsigned n)
         unsigned len = 0, limit = n - i < 64 ? n - i : 64;
         if (prev < i && i - prev <= 8192)
             while (len < limit && runs[prev + len] == runs[i + len]) len++;
-        if (len) { match(len * 4, (i - prev) * 4); i += len; }
+        if (len) { match(len, (i - prev) * 4); i += len; }
         else {
             for (unsigned j = 0; j < 32; j += 8) symbol((v >> j) & 255);
             i++;
@@ -290,26 +299,35 @@ static int await_request(const char *tag, unsigned seq, unsigned ms)
     }
 }
 
+static inline void add_pair(u32 pair, u32 *repeated, unsigned *count, unsigned *n)
+{
+    for (unsigned j = 0; j < 2; j++, pair >>= 16) {
+        unsigned color = pair & 65535;
+        if (color == (*repeated & 65535) && *count < 65535) {
+            ++*count;
+        } else {
+            if (*count) runs[(*n)++] = *count | (*repeated << 16);
+            *repeated = color | (color << 16);
+            *count = 1;
+        }
+    }
+}
+
 static int send_frame(const volatile u32 *fb, const char *tag)
 {
     unsigned n = 0, count = 0;
     u32 repeated = 0;
-    /* The mapping is page-aligned. Each little-endian word holds two pixels. */
-    for (unsigned i = 0; i < pixels / 2; i++) {
-        u32 pair = fb[i];
-        if (pair == repeated && count <= 65533) {
-            count += 2;
-            continue;
-        }
-        for (unsigned j = 0; j < 2; j++, pair >>= 16) {
-            unsigned color = pair & 65535;
-            if (color == (repeated & 65535) && count < 65535) {
-                count++;
-            } else {
-                if (count) runs[n++] = count | (repeated << 16);
-                repeated = color | (color << 16);
-                count = 1;
-            }
+    /* Check eight pixels at once on uniform spans. Process the original
+       words on a mismatch, without re-reading the live framebuffer. */
+    for (unsigned i = 0; i < pixels / 2; i += 4) {
+        u32 a = fb[i], b = fb[i+1], c = fb[i+2], d = fb[i+3];
+        if (!((a ^ repeated) | (b ^ repeated) | (c ^ repeated) | (d ^ repeated)) && count <= 65527) {
+            count += 8;
+        } else {
+            add_pair(a, &repeated, &count, &n);
+            add_pair(b, &repeated, &count, &n);
+            add_pair(c, &repeated, &count, &n);
+            add_pair(d, &repeated, &count, &n);
         }
     }
     runs[n++] = count | (repeated << 16);
