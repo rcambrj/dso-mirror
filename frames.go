@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
@@ -24,7 +25,7 @@ const (
 	maxRuns   = width * height * 4
 )
 
-func receive(r io.Reader, tag string, limit int, onReady func(), request func(int) error, save func(int, []byte) error, timing *frameTiming) (int, error) {
+func receive(r io.Reader, tag string, limit int, onReady func(), request func(int) error, save func(int, []byte) error, timing *frameTiming) (saved int, err error) {
 	s := bufio.NewScanner(r)
 	// The helper wraps base64 at 1024 columns. Cap the scanner and the
 	// total size of each frame.
@@ -39,6 +40,27 @@ func receive(r io.Reader, tag string, limit int, onReady func(), request func(in
 	var consoleTail string
 	n := 0
 	var sent time.Time
+	// At most one frame is being published while the next travels over USB.
+	// Reap it before starting another publish and before returning, even on a
+	// stream error, so the count and timing only include completed outputs.
+	result := make(chan error, 1)
+	pending := false
+	waitOutput := func() error {
+		if !pending {
+			return nil
+		}
+		pending = false
+		if err := <-result; err != nil {
+			return err
+		}
+		saved++
+		return nil
+	}
+	defer func() {
+		if outputErr := waitOutput(); outputErr != nil {
+			err = errors.Join(err, outputErr)
+		}
+	}()
 	requestNext := func() error {
 		if limit > 0 && n >= limit {
 			return nil
@@ -63,20 +85,28 @@ func receive(r io.Reader, tag string, limit int, onReady func(), request func(in
 		if err != nil {
 			return fmt.Errorf("frame %d: %w", n+1, err)
 		}
-		var start time.Time
-		if timing != nil {
-			start = time.Now()
+		if err := waitOutput(); err != nil {
+			return err
 		}
-		if err := save(n+1, data); err != nil {
-			return fmt.Errorf("output frame %d: %w", n+1, err)
-		}
-		if timing != nil {
-			timing.count++
-			timing.reply += sample.reply
-			timing.armor += sample.armor
-			timing.inflate += sample.inflate
-			timing.output += time.Since(start)
-		}
+		pending = true
+		go func(seq int) {
+			var start time.Time
+			if timing != nil {
+				start = time.Now()
+			}
+			if err := save(seq, data); err != nil {
+				result <- fmt.Errorf("output frame %d: %w", seq, err)
+				return
+			}
+			if timing != nil {
+				timing.count++
+				timing.reply += sample.reply
+				timing.armor += sample.armor
+				timing.inflate += sample.inflate
+				timing.output += time.Since(start)
+			}
+			result <- nil
+		}(n + 1)
 		return nil
 	}
 	for s.Scan() {
@@ -85,38 +115,38 @@ func receive(r io.Reader, tag string, limit int, onReady func(), request func(in
 			kind, format, _ := strings.Cut(marker, " ")
 			switch {
 			case strings.HasPrefix(marker, "ERROR "):
-				return n, fmt.Errorf("scope: %s", strings.TrimPrefix(marker, "ERROR "))
+				return saved, fmt.Errorf("scope: %s", strings.TrimPrefix(marker, "ERROR "))
 			case marker == "READY" && !ready:
 				ready = true
 				onReady()
 				if err := requestNext(); err != nil {
-					return n, err
+					return saved, err
 				}
 			case kind == "RLE" && format == strconv.Itoa(frameSize)+" B64" && requested && payload == nil:
 				requested = false
 				payload = make([]byte, 0, 32*1024)
 			case marker == "END" && payload != nil:
 				if err := complete(); err != nil {
-					return n, err
+					return saved, err
 				}
 				n++
 				payload = nil
 				if err := requestNext(); err != nil {
-					return n, err
+					return saved, err
 				}
 			case marker == "DONE "+strconv.Itoa(n) && ready && payload == nil:
 				if n == 0 {
-					return n, fmt.Errorf("scope reached the time limit before capturing a frame")
+					return saved, fmt.Errorf("scope reached the time limit before capturing a frame")
 				}
-				return n, nil
+				return saved, nil
 			default:
-				return n, fmt.Errorf("unexpected scope marker %q", marker)
+				return saved, fmt.Errorf("unexpected scope marker %q", marker)
 			}
 			continue
 		}
 		if payload != nil {
 			if len(payload)+len(line) > encSize {
-				return n, fmt.Errorf("frame %d exceeds the encoded size limit", n+1)
+				return saved, fmt.Errorf("frame %d exceeds the encoded size limit", n+1)
 			}
 			payload = append(payload, line...)
 		} else if !ready {
@@ -130,14 +160,14 @@ func receive(r io.Reader, tag string, limit int, onReady func(), request func(in
 			}
 		}
 	}
-	err := s.Err()
+	err = s.Err()
 	if err == nil {
 		err = io.ErrUnexpectedEOF
 	}
 	if !ready {
-		return n, fmt.Errorf("scope streamer did not start: %w (console tail: %q)", err, strings.TrimSpace(consoleTail))
+		return saved, fmt.Errorf("scope streamer did not start: %w (console tail: %q)", err, strings.TrimSpace(consoleTail))
 	}
-	return n, fmt.Errorf("read scope stream: %w", err)
+	return saved, fmt.Errorf("read scope stream: %w", err)
 }
 
 func decodePayload(payload []byte, timing *frameTiming) ([]byte, error) {

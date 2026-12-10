@@ -58,6 +58,8 @@ A temporary read-only probe timed changes to two bands of the waveform directly 
 
 Doubling each ARM framebuffer load from eight to sixteen RGB565 pixels raised USB throughput from **9.74 to 10.86 fps** in 60-frame captures. Mean request-to-reply fell from **83.7 to 74.2 ms**, with about **1.08 MB** transferred in each run. A follow-up saved all 120 PNGs at **11.34 stream fps**. USB FPS counts every delivered snapshot, including repeated trace images.
 
+Overlapping host PNG output with the next USB frame raised throughput from **10.73 to 11.61 fps** in 60-frame captures. Request-to-reply stayed near **75 ms**, and both runs transferred about **1.07 MB**. Output stays in order, and capture waits for the final PNG before reporting completion.
+
 ## How it works
 
 The host uploads the streamer and `frame-arm` for each session. It probes for `base64 -d` and `uudecode -o -` for compact uploads, with octal escapes as a fallback. The helper maps `/dev/fb0` once per session and encodes each requested frame as lossless RGB565 runs compressed with fixed-Huffman gzip, inspired by [dsomod's live-screen compression](https://raw.githubusercontent.com/smhgzll/hantek_dso2000_custom_firmware/main/workspace/custom_fw/src/dsomod/web.c). The streamer checks for an 800 × 480 little-endian RGB565 display with 1600-byte rows and no panning. The helper bounds the wait for each request and writes frame markers and wrapped base64 directly to the USB console, with a deadline even if a write stalls. The shell removes the temporary helper when the streamer exits. Rebuild both binaries together when updating the capture protocol.

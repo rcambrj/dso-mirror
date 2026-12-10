@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"image/color"
 	"image/png"
@@ -56,6 +58,8 @@ func testScopeCommand(t *testing.T, limit, seconds, wantFrames int, stopRequesti
 	// BGR byte order on the wire becomes a yellow pixel on the panel.
 	binary.LittleEndian.PutUint16(raw[:2], 0x07ff)
 	fb := write("scope's fake framebuffer", raw)
+	changed := bytes.Clone(raw)
+	changed[len(changed)-1] = 0xff
 	tag := "DSO-TEST"
 	cmd := scopeCommand(tag, limit, seconds, 1, fb, dir)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
@@ -111,20 +115,23 @@ func testScopeCommand(t *testing.T, limit, seconds, wantFrames int, stopRequesti
 			// Simulate a vanished receiver without closing the console's stdin.
 			return nil
 		}
+		if n == 3 {
+			// Change the next snapshot at the request boundary. PNG output
+			// for frame 2 may still be running.
+			if err := os.WriteFile(fb, changed, 0600); err != nil {
+				return err
+			}
+		}
 		return requestFrame(ctx, shellInput{in}, tag, n)
 	}, func(n int, data []byte) error {
-		if !bytes.Equal(data, raw) {
+		want := raw
+		if n >= 3 {
+			want = changed
+		}
+		if !bytes.Equal(data, want) {
 			return fmt.Errorf("frame payload differs from framebuffer")
 		}
-		if err := savePNG(dir, n, data, true); err != nil {
-			return err
-		}
-		if !stopRequesting && n == 2 {
-			// Change the next snapshot; the host hasn't requested it yet.
-			raw[len(raw)-1] = 0xff
-			return os.WriteFile(fb, raw, 0600)
-		}
-		return nil
+		return savePNG(dir, n, data, true)
 	}, timing)
 	if stopRequesting {
 		if err == nil || !strings.Contains(err.Error(), "receiver did not request the next frame") {
@@ -162,6 +169,44 @@ func testScopeCommand(t *testing.T, limit, seconds, wantFrames int, stopRequesti
 	}
 	if got := color.RGBAModel.Convert(img.At(0, 0)); got != (color.RGBA{R: 255, G: 255, A: 255}) {
 		t.Fatalf("first pixel: %v, want opaque yellow", got)
+	}
+}
+
+func TestReceiveOverlapsOutputAndStopsOnFailure(t *testing.T) {
+	var runs []byte
+	for left := frameSize / 2; left > 0; {
+		n := min(left, 65535)
+		runs = binary.LittleEndian.AppendUint32(runs, uint32(n))
+		left -= n
+	}
+	packed, err := gzipUpload(runs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	frame := "TEST RLE 768000 B64\n" + base64.StdEncoding.EncodeToString(packed) + "\nTEST END\n"
+	wire := "TEST READY\n" + frame + frame + "TEST DONE 2\n"
+	requested := make(chan struct{})
+	outputErr := errors.New("test output failure")
+	requests := 0
+	n, err := receive(strings.NewReader(wire), "TEST", 0, func() {}, func(seq int) error {
+		requests++
+		if seq == 2 {
+			close(requested)
+		}
+		return nil
+	}, func(seq int, _ []byte) error {
+		if seq != 1 {
+			return fmt.Errorf("published frame %d after the output failure", seq)
+		}
+		select {
+		case <-requested:
+			return outputErr
+		case <-time.After(time.Second):
+			return errors.New("next request did not overlap output")
+		}
+	}, nil)
+	if n != 0 || requests != 2 || !errors.Is(err, outputErr) || !strings.Contains(err.Error(), "output frame 1") {
+		t.Fatalf("saved %d frames after %d requests: %v", n, requests, err)
 	}
 }
 
