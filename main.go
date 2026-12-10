@@ -25,9 +25,9 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 }
 
-func scopeCommand(tag string, frames, seconds, receiverTimeout int, fb, info, clock string) string {
-	return fmt.Sprintf(`sh -c "$(printf '%%b' "$dso_script")" dso-mirror %s %d %d %d %s %s %s; unset dso_script`,
-		shellQuote(tag), frames, seconds, receiverTimeout, shellQuote(fb), shellQuote(info), shellQuote(clock))
+func scopeCommand(tag string, frames, seconds, receiverTimeout int, fb, info string) string {
+	return fmt.Sprintf(`sh -c "$(printf '%%b' "$dso_script")" dso-mirror %s %d %d %d %s %s; unset dso_script`,
+		shellQuote(tag), frames, seconds, receiverTimeout, shellQuote(fb), shellQuote(info))
 }
 
 // A go-serial read timeout returns (0, nil), which is not an end of stream.
@@ -161,7 +161,7 @@ func capture(ctx context.Context, portName, user string, frames, seconds, receiv
 		return err
 	}
 	streamStart, streamBytes := time.Now(), source.bytes
-	cmd := scopeCommand(tag, frames, seconds, receiverTimeout, "/dev/fb0", "/sys/class/graphics/fb0", "/proc/uptime")
+	cmd := scopeCommand(tag, frames, seconds, receiverTimeout, "/dev/fb0", "/sys/class/graphics/fb0")
 	if err := writeConsole(port, cmd); err != nil {
 		return err
 	}

@@ -27,7 +27,7 @@ func (w shellInput) Write(p []byte) (int, error) {
 func TestScopeCommandToPNG(t *testing.T) {
 	helper := buildHostHelper(t)
 	t.Run("frame_limit", func(t *testing.T) { testScopeCommand(t, 4, 0, 4, false, helper, "") })
-	t.Run("time_limit", func(t *testing.T) { testScopeCommand(t, 0, 3, 2, false, helper, "") })
+	t.Run("time_limit", func(t *testing.T) { testScopeCommand(t, 0, 1, 2, false, helper, "") })
 	t.Run("receiver_timeout", func(t *testing.T) { testScopeCommand(t, 0, 0, 3, true, helper, "") })
 	t.Run("octal_upload", func(t *testing.T) { testScopeCommand(t, 2, 0, 2, false, helper, helperOctal) })
 }
@@ -52,13 +52,12 @@ func testScopeCommand(t *testing.T, limit, seconds, wantFrames int, stopRequesti
 	write("stride", []byte("1600\n"))
 	write("bits_per_pixel", []byte("16\n"))
 	write("pan", []byte("0,0\n"))
-	clock := write("uptime", []byte("122.44 0.12\n"))
 	raw := make([]byte, frameSize)
 	// BGR byte order on the wire becomes a yellow pixel on the panel.
 	binary.LittleEndian.PutUint16(raw[:2], 0x07ff)
 	fb := write("scope's fake framebuffer", raw)
 	tag := "DSO-TEST"
-	cmd := scopeCommand(tag, limit, seconds, 1, fb, dir, clock)
+	cmd := scopeCommand(tag, limit, seconds, 1, fb, dir)
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
 	shell := exec.CommandContext(ctx, "sh", "-s")
@@ -108,7 +107,7 @@ func testScopeCommand(t *testing.T, limit, seconds, wantFrames int, stopRequesti
 	timing := &frameTiming{}
 	n, err := receive(wire, tag, limit, func() {}, func(n int) error {
 		requests++
-		if stopRequesting && n == wantFrames+1 {
+		if (stopRequesting || seconds > 0) && n == wantFrames+1 {
 			// Simulate a vanished receiver without closing the console's stdin.
 			return nil
 		}
@@ -119,11 +118,6 @@ func testScopeCommand(t *testing.T, limit, seconds, wantFrames int, stopRequesti
 		}
 		if err := savePNG(dir, n, data, true); err != nil {
 			return err
-		}
-		if n == 2 && seconds > 0 {
-			if err := os.WriteFile(clock, []byte("160.44 0.12\n"), 0600); err != nil {
-				return err
-			}
 		}
 		if !stopRequesting && n == 2 {
 			// Change the next snapshot; the host hasn't requested it yet.

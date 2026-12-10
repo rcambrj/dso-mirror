@@ -28,21 +28,37 @@ static const u16 *map_frame(const char *path)
     return (unsigned long)p >= (unsigned long)-4095 ? 0 : (const u16 *)p;
 }
 static long emit(const u8 *p, unsigned n) { return call(4, 1, (long)p, n, 0, 0, 0); }
-static int arm_timeout(unsigned seconds)
+static int arm_timeout(unsigned ms)
 {
     /* ARM EABI: ITIMER_REAL delivers SIGALRM, including during blocked writes. */
-    const long timer[4] = {0, 0, seconds, 0};
+    const long timer[4] = {0, 0, ms / 1000, (ms % 1000) * 1000};
     static const unsigned action[5]; /* SIG_DFL */
     const unsigned mask[2] = {1u << (14 - 1), 0};
     return call(174, 14, (long)action, 0, 8, 0, 0) < 0 ||
            call(175, 1, (long)mask, 0, 8, 0, 0) < 0 || /* SIG_UNBLOCK */
            call(104, 0, (long)timer, 0, 0, 0, 0) < 0;
 }
+static unsigned now_ms(void)
+{
+    long ts[2];
+    if (call(263, 1, (long)ts, 0, 0, 0, 0) < 0) return 0;
+    return (unsigned)ts[0] * 1000 + (unsigned)ts[1] / 1000000;
+}
+static int read_byte(char *c, unsigned ms)
+{
+    struct { int fd; short events, revents; } p = {0, 1, 0};
+    long n = call(168, (long)&p, 1, ms, 0, 0, 0);
+    if (n <= 0) return (int)n;
+    return call(3, 0, (long)c, 1, 0, 0, 0) == 1 ? 1 : -1;
+}
 #else
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 static const u16 *map_frame(const char *path)
 {
@@ -55,13 +71,26 @@ static const u16 *map_frame(const char *path)
     return p == MAP_FAILED ? 0 : p;
 }
 static long emit(const u8 *p, unsigned n) { return write(1, p, n); }
-static int arm_timeout(unsigned seconds)
+static int arm_timeout(unsigned ms)
 {
     sigset_t mask;
     if (signal(SIGALRM, SIG_DFL) == SIG_ERR || sigemptyset(&mask) ||
         sigaddset(&mask, SIGALRM) || sigprocmask(SIG_UNBLOCK, &mask, 0)) return 1;
-    alarm(seconds);
-    return 0;
+    const struct itimerval timer = {{0, 0}, {ms / 1000, (ms % 1000) * 1000}};
+    return setitimer(ITIMER_REAL, &timer, 0);
+}
+static unsigned now_ms(void)
+{
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts)) return 0;
+    return (unsigned)ts.tv_sec * 1000 + (unsigned)ts.tv_nsec / 1000000;
+}
+static int read_byte(char *c, unsigned ms)
+{
+    struct pollfd p = {0, POLLIN, 0};
+    int n = poll(&p, 1, (int)ms);
+    if (n <= 0) return n;
+    return read(0, c, 1) == 1 ? 1 : -1;
 }
 #endif
 
@@ -92,6 +121,11 @@ static void init_codes(void)
         else if (s < 280) { v = s - 256; n = 7; }
         else { v = s - 88; n = 8; }
         codes[s] = reverse(v, n) | (n << 9);
+    }
+    for (unsigned i = 0; i < 256; i++) {
+        u32 c = i;
+        for (unsigned j = 0; j < 8; j++) c = (c >> 1) ^ ((0u - (c & 1)) & 0xedb88320u);
+        crc_table[i] = c;
     }
 }
 
@@ -126,7 +160,8 @@ static void gzip_runs(unsigned n)
 {
     /* A single fixed block. Match whole runs; deflate lengths are in bytes. */
     static const u8 hdr[10] = {31,139,8,0,0,0,0,0,4,3};
-    init_codes();
+    out = bits = nbits = 0;
+    for (unsigned i = 0; i < slots; i++) head[i] = 0;
     for (unsigned i = 0; i < sizeof hdr; i++) packed[out++] = hdr[i];
     put(3, 3);
     for (unsigned i = 0; i < n;) {
@@ -145,11 +180,6 @@ static void gzip_runs(unsigned n)
     }
     symbol(256);
     if (nbits) put(0, 8 - nbits);
-    for (unsigned i = 0; i < 256; i++) {
-        u32 c = i;
-        for (unsigned j = 0; j < 8; j++) c = (c >> 1) ^ ((0u - (c & 1)) & 0xedb88320u);
-        crc_table[i] = c;
-    }
     u32 crc = ~0u;
     for (unsigned i = 0; i < n; i++) {
         u32 v = runs[i];
@@ -172,7 +202,7 @@ static int send_all(const u8 *p, unsigned size)
 
 static int marker(const char *tag, const char *suffix, unsigned suffix_len)
 {
-    u8 line[96];
+    u8 line[128];
     unsigned n = 0;
     line[n++] = '\n';
     for (unsigned i = 0; tag[i]; i++) {
@@ -207,18 +237,61 @@ static int send_base64(void)
     return 0;
 }
 
-int frame_main(int argc, char **argv)
+static int parse_number(const char *p, unsigned max, unsigned *value)
 {
-    if (argc != 4) return 2;
-    unsigned seconds = 0;
-    for (const char *p = argv[3]; *p; p++) {
-        if (*p < '0' || *p > '9') return 2;
-        seconds = seconds * 10 + (*p - '0');
-        if (seconds > 600) return 2;
+    unsigned n = 0;
+    if (!*p) return 1;
+    for (; *p; p++) {
+        if (*p < '0' || *p > '9') return 1;
+        n = n * 10 + (*p - '0');
+        if (n > max) return 1;
     }
-    if (!seconds || arm_timeout(seconds)) return 2;
-    const volatile u16 *fb = map_frame(argv[1]);
-    if (!fb) return 1;
+    *value = n;
+    return 0;
+}
+
+static unsigned decimal(char *dst, unsigned n)
+{
+    char tmp[10];
+    unsigned len = 0;
+    do { tmp[len++] = '0' + n % 10; n /= 10; } while (n);
+    for (unsigned i = 0; i < len; i++) dst[i] = tmp[len - 1 - i];
+    return len;
+}
+
+/* Session and request budgets are much shorter than a 32-bit clock wrap. */
+static unsigned remaining(unsigned end, unsigned now)
+{
+    unsigned delta = end - now;
+    return delta < 0x80000000u ? delta : 0;
+}
+
+static int await_request(const char *tag, unsigned seq, unsigned ms)
+{
+    char line[84], c;
+    unsigned n = 0, end = now_ms() + ms;
+    line[n++] = '#'; line[n++] = ' ';
+    for (unsigned i = 0; tag[i]; i++) line[n++] = tag[i];
+    static const char next[] = " NEXT ";
+    for (unsigned i = 0; i < sizeof next - 1; i++) line[n++] = next[i];
+    n += decimal(line + n, seq);
+    line[n++] = '\n';
+    /* Read only this request, leaving any later input for the console shell. */
+    unsigned i = 0;
+    int valid = 1;
+    for (;;) {
+        unsigned left = remaining(end, now_ms());
+        if (!left) return 0;
+        int result = read_byte(&c, left);
+        if (result <= 0) return result;
+        if (c == '\n') return valid && i == n - 1 ? 1 : -1;
+        if (i >= n - 1 || c != line[i]) valid = 0;
+        else i++;
+    }
+}
+
+static int send_frame(const volatile u16 *fb, const char *tag)
+{
     unsigned n = 0;
     for (unsigned i = 0; i < pixels;) {
         unsigned color = fb[i++], count = 1;
@@ -227,7 +300,43 @@ int frame_main(int argc, char **argv)
     }
     gzip_runs(n);
     static const char header[] = " RLE 768000 B64\n", end[] = " END\n";
-    return marker(argv[2], header, sizeof header - 1) || send_base64() || marker(argv[2], end, sizeof end - 1);
+    return marker(tag, header, sizeof header - 1) || send_base64() || marker(tag, end, sizeof end - 1);
+}
+
+int frame_main(int argc, char **argv)
+{
+    unsigned frames, seconds, timeout;
+    if (argc != 6 || parse_number(argv[3], 10000, &frames) ||
+        parse_number(argv[4], 600, &seconds) || parse_number(argv[5], 600, &timeout) || !timeout) return 2;
+    const char *tag = argv[2];
+    for (unsigned i = 0; tag[i]; i++) if (i == 64) return 2;
+    if (arm_timeout(1000)) return 2;
+    const volatile u16 *fb = map_frame(argv[1]);
+    if (!fb) return 1;
+    init_codes();
+    unsigned end = now_ms() + seconds * 1000, sent = 0;
+    if (marker(tag, " READY\n", 7) || arm_timeout(0)) return 1;
+    while (!frames || sent < frames) {
+        unsigned left = seconds ? remaining(end, now_ms()) : timeout * 1000;
+        if (!left) break;
+        unsigned wait = left < timeout * 1000 ? left : timeout * 1000;
+        if (arm_timeout(wait + 100)) return 1;
+        int request = await_request(tag, sent + 1, wait);
+        if (!request && seconds && wait == left) break;
+        if (request <= 0) {
+            static const char error[] = " ERROR receiver did not request the next frame\n";
+            return arm_timeout(1000) || marker(tag, error, sizeof error - 1);
+        }
+        left = seconds ? remaining(end, now_ms()) : timeout * 1000;
+        if (!left) break;
+        if (arm_timeout(left < timeout * 1000 ? left : timeout * 1000) ||
+            send_frame(fb, tag) || arm_timeout(0)) return 1;
+        sent++;
+    }
+    char done[17] = " DONE ";
+    unsigned len = 6 + decimal(done + 6, sent);
+    done[len++] = '\n';
+    return arm_timeout(1000) || marker(tag, done, len);
 }
 
 #ifdef __arm__

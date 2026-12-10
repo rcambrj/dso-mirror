@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -60,14 +61,17 @@ func TestNativeRoundTrip(t *testing.T) {
 			if err := os.WriteFile(fb, raw, 0600); err != nil {
 				t.Fatal(err)
 			}
-			wire, err := exec.Command(helper, fb, "TEST", "5").Output()
+			cmd := exec.Command(helper, fb, "TEST", "1", "0", "5")
+			cmd.Stdin = strings.NewReader("# TEST NEXT 1\n")
+			wire, err := cmd.Output()
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !bytes.HasPrefix(wire, []byte("\nTEST RLE 768000 B64\n")) || !bytes.HasSuffix(wire, []byte("\nTEST END\n")) {
+			header, trailer := []byte("\nTEST READY\n\nTEST RLE 768000 B64\n"), []byte("\nTEST END\n\nTEST DONE 1\n")
+			if !bytes.HasPrefix(wire, header) || !bytes.HasSuffix(wire, trailer) {
 				t.Fatal("missing frame markers")
 			}
-			wire = bytes.TrimSuffix(bytes.TrimPrefix(wire, []byte("\nTEST RLE 768000 B64\n")), []byte("\nTEST END\n"))
+			wire = bytes.TrimSuffix(bytes.TrimPrefix(wire, header), trailer)
 			got, err := decodePayload(wire, nil)
 			if err != nil || !bytes.Equal(got, raw) {
 				t.Fatalf("round trip: %v, got %d bytes", err, len(got))
@@ -97,7 +101,8 @@ func TestNativeRoundTrip(t *testing.T) {
 				t.Run("blocked_writer", func(t *testing.T) {
 					ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 					defer cancel()
-					cmd := exec.CommandContext(ctx, helper, fb, "TEST", "1")
+				cmd := exec.CommandContext(ctx, helper, fb, "TEST", "1", "0", "1")
+				cmd.Stdin = strings.NewReader("# TEST NEXT 1\n")
 					pipe, err := cmd.StdoutPipe()
 					if err != nil {
 						t.Fatal(err)

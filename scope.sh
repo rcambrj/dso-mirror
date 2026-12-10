@@ -1,5 +1,5 @@
 # Run on demand by sh -c on the USB console.
-tag=$1; frames=$2; seconds=$3; receiver_timeout=$4; fb=$5; info=$6; clock=$7;
+tag=$1; frames=$2; seconds=$3; receiver_timeout=$4; fb=$5; info=$6;
 emit() { printf '\n%s %s\n' "$tag" "$*"; };
 fail() { bounded_emit 1 ERROR "$*"; exit 1; };
 
@@ -40,39 +40,4 @@ tmp=$(mktemp -d "${TMPDIR:-/tmp}/dso-mirror.XXXXXX") || fail 'cannot make tempor
 trap 'rm -f "$tmp/helper" "$tmp/helper.gz"; rmdir "$tmp"' 0;
 install_native || fail 'cannot unpack native helper';
 
-await_receiver() {
-  # Async commands normally lose stdin; give this one the original console.
-  (
-    IFS= read -r reply && [ "$reply" = "# $tag NEXT $2" ];
-  ) <&3 & receiver=$!;
-  start_timer "$1" "$receiver";
-  result=0;
-  wait "$receiver" 2>/dev/null || result=1;
-  stop_timer;
-  return "$result";
-};
-
-exec 3<&0;
-time_left() {
-  read -r now rest < "$clock" || fail 'cannot read uptime';
-  if [ "$1" -eq 0 ]; then left=$receiver_timeout; return 0; fi;
-  left=$(($1 - ${now%%.*}));
-  [ "$left" -gt 0 ] || return 1;
-  [ "$left" -le "$receiver_timeout" ] || left=$receiver_timeout;
-};
-read -r now rest < "$clock" || fail 'cannot read uptime';
-deadline=0;
-[ "$seconds" -eq 0 ] || deadline=$((${now%%.*} + seconds));
-i=0;
-bounded_emit 1 READY || exit 1;
-while [ "$frames" -eq 0 ] || [ "$i" -lt "$frames" ]; do
-  time_left "$deadline" || break;
-  if ! await_receiver "$left" "$((i + 1))"; then
-    time_left "$deadline" || break;
-    fail 'receiver did not request the next frame';
-  fi;
-  time_left "$deadline" || break;
-  "$tmp/helper" "$fb" "$tag" "$left" || fail 'frame transfer failed or timed out';
-  i=$((i + 1));
-done;
-bounded_emit 1 DONE "$i";
+"$tmp/helper" "$fb" "$tag" "$frames" "$seconds" "$receiver_timeout" || fail 'native capture failed or timed out';
