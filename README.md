@@ -11,13 +11,15 @@
 
 ```sh
 nix develop path:.
-sh native/build.sh frame-arm
+go generate ./...
 go build -o dso-mirror .
 ./dso-mirror -list
 ./dso-mirror -port /dev/cu.usbmodem21201 -snapshot waveform.png -receiver-timeout 3
 ```
 
-Build `frame-arm` and `dso-mirror` from the same revision and keep them beside each other. Both live viewing and single snapshots use the helper automatically. Choose the scope's port (`/dev/cu.usbmodem…` on macOS, `/dev/ttyACM…` on Linux, or `COM…` on Windows). Close other serial tools before opening the port. At the scope's login prompt, the CLI sends `root` by default; override it with `-username NAME`. Use `-login=false` to require an already-open shell.
+`go generate` builds `frame-arm` with Clang and LLD. `go build` embeds it, the streamer script, and the browser viewer. Distribute only `dso-mirror` for the host OS and architecture; `frame-arm` is a build-time file. Regenerate the helper before building from a new revision. Both live viewing and single snapshots use the embedded helper automatically.
+
+Choose the scope's port (`/dev/cu.usbmodem…` on macOS, `/dev/ttyACM…` on Linux, or `COM…` on Windows). Close other serial tools before opening the port. At the scope's login prompt, the CLI sends `root` by default; override it with `-username NAME`. Use `-login=false` to require an already-open shell.
 
 Press Ctrl+C to stop the live viewer. If the colors are reversed compared with the scope, pass `-swap-rb=false`.
 
@@ -68,14 +70,14 @@ To measure your setup, run with `-stats` for 30–60 seconds and press Ctrl+C. K
 
 ## How it works
 
-The host verifies `uudecode -o -` with a small `begin-base64` payload, then uploads the streamer and `frame-arm` for the session using that format. The helper maps `/dev/fb0` once per session and encodes each requested frame as lossless RGB565 runs compressed with fixed-Huffman gzip, inspired by [dsomod's live-screen compression](https://github.com/smhgzll/hantek_dso2000_custom_firmware/blob/6974b9b/workspace/custom_fw/src/dsomod/web.c). The streamer checks for an 800 × 480 little-endian RGB565 display with 1600-byte rows and no panning. The helper bounds the wait for each request and writes frame markers and wrapped base64 directly to the USB console, with a deadline even if a write stalls. The shell removes the temporary helper when the streamer exits. Rebuild both binaries together when updating the capture protocol.
+The host verifies `uudecode -o -` with a small `begin-base64` payload, then uploads the embedded streamer and helper for the session using that format. The helper maps `/dev/fb0` once per session and encodes each requested frame as lossless RGB565 runs compressed with fixed-Huffman gzip, inspired by [dsomod's live-screen compression](https://github.com/smhgzll/hantek_dso2000_custom_firmware/blob/6974b9b/workspace/custom_fw/src/dsomod/web.c). The streamer checks for an 800 × 480 little-endian RGB565 display with 1600-byte rows and no panning. The helper bounds the wait for each request and writes frame markers and wrapped base64 directly to the USB console, with a deadline even if a write stalls. The shell removes the temporary helper when the streamer exits.
 
 There are no scope-side files to install and no startup changes. The CLI requests one frame at a time. If the CLI quits or stops responding, the streamer waits at most `-receiver-timeout` seconds (default `5`) for its next request. The same timeout caps a stalled frame transfer; raise it if your connection needs longer per frame. After interrupting capture, allow that timeout before reconnecting. In web mode the CLI is the receiver, so closing the browser tab does not stop capture. If the console remains stuck, reboot the scope. See [AGENTS.md](AGENTS.md) for the device rules.
 
 ## Verification
 
 ```sh
-nix develop path:. --command go test -timeout 5s ./...
+nix develop path:. --command sh -c 'go generate ./... && go test -timeout 5s ./...'
 ```
 
 The tests exercise the shell streamer against a simulated framebuffer and verify that the viewer serves the latest PNG. For the DSO2D15 hardware check, start with `-snapshot waveform.png -receiver-timeout 3`, compare the capture with the panel, and verify the shell returns after capture. For a live-view test, check that `/frame.png` updates when the display changes.

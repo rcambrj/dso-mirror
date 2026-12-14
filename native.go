@@ -4,37 +4,31 @@ import (
 	"bytes"
 	"compress/gzip"
 	"debug/elf"
+	_ "embed"
 	"encoding/base64"
 	"fmt"
-	"io"
-	"os"
 	"strings"
 )
 
-func loadNativeHelper(path string) ([]byte, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
+//go:generate sh native/build.sh frame-arm
+//go:embed frame-arm
+var nativeHelper []byte
+
+func validateNativeHelper(binary []byte) error {
 	const maxHelper = 16 * 1024
-	binary, err := io.ReadAll(io.LimitReader(f, maxHelper+1))
-	if err != nil {
-		return nil, err
-	}
 	if len(binary) > maxHelper {
-		return nil, fmt.Errorf("native helper exceeds %d bytes", maxHelper)
+		return fmt.Errorf("native helper exceeds %d bytes", maxHelper)
 	}
 	header, err := elf.NewFile(bytes.NewReader(binary))
 	if err != nil || header.Class != elf.ELFCLASS32 || header.Data != elf.ELFDATA2LSB || header.Machine != elf.EM_ARM || header.Type != elf.ET_EXEC {
-		return nil, fmt.Errorf("native helper must be a static little-endian ARM executable")
+		return fmt.Errorf("native helper must be a static little-endian ARM executable")
 	}
 	for _, prog := range header.Progs {
 		if prog.Type == elf.PT_INTERP || prog.Type == elf.PT_DYNAMIC {
-			return nil, fmt.Errorf("native helper must not require a dynamic loader")
+			return fmt.Errorf("native helper must not require a dynamic loader")
 		}
 	}
-	return binary, nil
+	return nil
 }
 
 func gzipUpload(data []byte) ([]byte, error) {

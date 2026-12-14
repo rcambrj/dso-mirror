@@ -16,6 +16,12 @@ import (
 	"time"
 )
 
+func TestEmbeddedNativeHelper(t *testing.T) {
+	if err := validateNativeHelper(nativeHelper); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func buildHostHelper(t *testing.T) []byte {
 	t.Helper()
 	if _, err := exec.LookPath("cc"); err != nil {

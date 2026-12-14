@@ -12,11 +12,11 @@ You are permitted to execute as `root` on any hantek dso2000 series device
 - Require a fresh host request before streaming each frame. The session-long native helper bounds both the wait for a request and the frame transfer, including blocked console writes.
 - Send the initial frame and subsequent pixel changes only. Acknowledge identical snapshots without encoding or sending an image. Keep the transport lossless and number delivered frames consecutively. Use `-stats` for production throughput and benchmark on the same display contents.
 - Support only the existing DSO2D15 firmware with the installed USB console mod. Verify that `uudecode -o -` accepts `begin-base64` before uploading. Keep upload lines below the BusyBox line-editor limit, counting shell quoting and the terminator, and wait for an acknowledgement before sending the next line.
-- The native encoder is the only capture method. Build `frame-arm` for ARMv5TE soft-float beside `dso-mirror` and upload it only for the current capture. Keep the helper in the streamer's temporary directory; it writes base64 directly to the console.
+- The native encoder is the only capture method. Build `frame-arm` for ARMv5TE soft-float with `go generate ./...` and embed it in `dso-mirror`. Upload it only for the current capture. Keep the helper in the streamer's temporary directory; it writes base64 directly to the console.
 - Keep the browser viewer read-only and host-side. Default to `127.0.0.1:37620` and do not write live frames to disk. `-snapshot PATH` uses the same USB capture to save one PNG and exit. For a viewer smoke test, check that `/frame.png` returns an 800 × 480 PNG.
 - When comparing viewer throughput, benchmark with `-stats`. CLI timings stop at server-side publish; browser delivery, decode, and paint are separate. The browser long-polls for changes; plain `/frame.png` requests return immediately.
 
 ## Development tooling
 
-- Add development tools to `devshell.nix` in the existing Numtide Blueprint flake. Run host tests with `nix develop path:. --command go test -timeout 5s ./...`.
+- Add development tools to `devshell.nix` in the existing Numtide Blueprint flake. Run host tests with `nix develop path:. --command sh -c 'go generate ./... && go test -timeout 5s ./...'`.
 - Update `README.md` and this file alongside changes to CLI usage, verification, or scope constraints.

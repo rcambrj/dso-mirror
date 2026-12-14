@@ -11,7 +11,6 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -87,17 +86,8 @@ func run(ctx context.Context, args []string) error {
 	if *snapshot == "" && *listen == "" {
 		return errors.New("-listen must be a host:port address")
 	}
-	exe, err := os.Executable()
-	if err != nil {
-		return fmt.Errorf("locate dso-mirror executable: %w", err)
-	}
-	exe, err = filepath.EvalSymlinks(exe)
-	if err != nil {
-		return fmt.Errorf("resolve dso-mirror executable: %w", err)
-	}
-	helper, err := loadNativeHelper(filepath.Join(filepath.Dir(exe), "frame-arm"))
-	if err != nil {
-		return fmt.Errorf("load frame-arm beside dso-mirror (build with sh native/build.sh frame-arm): %w", err)
+	if err := validateNativeHelper(nativeHelper); err != nil {
+		return fmt.Errorf("invalid embedded frame-arm (run go generate and rebuild): %w", err)
 	}
 	user := ""
 	if *login {
@@ -111,10 +101,10 @@ func run(ctx context.Context, args []string) error {
 
 	if *snapshot == "" {
 		return serveViewer(ctx, *listen, *swap, func(ctx context.Context, publish frameOutput) error {
-			return capture(ctx, *portName, user, false, *receiverTimeout, *stats, helper, publish)
+			return capture(ctx, *portName, user, false, *receiverTimeout, *stats, publish)
 		})
 	}
-	return capture(ctx, *portName, user, true, *receiverTimeout, *stats, helper, func(_ int, raw []byte, _ time.Time) error {
+	return capture(ctx, *portName, user, true, *receiverTimeout, *stats, func(_ int, raw []byte, _ time.Time) error {
 		if err := savePNG(*snapshot, raw, *swap); err != nil {
 			return err
 		}
@@ -123,7 +113,7 @@ func run(ctx context.Context, args []string) error {
 	})
 }
 
-func capture(ctx context.Context, portName, user string, snapshot bool, receiverTimeout int, stats bool, helper []byte, publish frameOutput) error {
+func capture(ctx context.Context, portName, user string, snapshot bool, receiverTimeout int, stats bool, publish frameOutput) error {
 	openStart := time.Now()
 	port, err := serial.Open(portName, &serial.Mode{BaudRate: 115200})
 	if err != nil {
@@ -145,7 +135,7 @@ func capture(ctx context.Context, portName, user string, snapshot bool, receiver
 	if err := checkUUDecode(ctx, port, source, reader, tag); err != nil {
 		return fmt.Errorf("check scope uudecode: %w", err)
 	}
-	script, err := embedNativeHelper(helper, scopeScript)
+	script, err := embedNativeHelper(nativeHelper, scopeScript)
 	if err != nil {
 		return err
 	}
