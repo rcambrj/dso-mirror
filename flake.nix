@@ -1,5 +1,5 @@
 {
-  description = "Development shell for Hantek DSO2000 USB screen capture";
+  description = "Hantek DSO2000 USB screen capture";
 
   # Add all your dependencies here
   inputs = {

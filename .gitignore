@@ -9,4 +9,7 @@ result-*
 /dso-mirror
 /dso-mirror.exe
 /frame-arm
+/packages/dso-mirror/dso-mirror
+/packages/dso-mirror/dso-mirror.exe
+/packages/dso-mirror/frame-arm
 /captures/

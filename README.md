@@ -10,14 +10,12 @@
 ## Build and run
 
 ```sh
-nix develop path:.
-go generate ./...
-go build -o dso-mirror .
-./dso-mirror -list
-./dso-mirror -port /dev/cu.usbmodem21201 -snapshot waveform.png -receiver-timeout 3
+nix build
+./result/bin/dso-mirror -list
+./result/bin/dso-mirror -port /dev/cu.usbmodem21201 -snapshot waveform.png -receiver-timeout 3
 ```
 
-`go generate` builds `frame-arm` with Clang and LLD. `go build` embeds it, the streamer script, and the browser viewer. Distribute only `dso-mirror` for the host OS and architecture; `frame-arm` is a build-time file. Regenerate the helper before building from a new revision. Both live viewing and single snapshots use the embedded helper automatically.
+`nix build` compiles the ARM helper and bundles it, the streamer script, and the browser viewer into `dso-mirror`. Both live viewing and snapshots use the embedded helper; no companion files are needed. The default package is also available as `.#dso-mirror`. Run it directly with `nix run . -- -list`.
 
 Choose the scope's port (`/dev/cu.usbmodem…` on macOS, `/dev/ttyACM…` on Linux, or `COM…` on Windows). Close other serial tools before opening the port. At the scope's login prompt, the CLI sends `root` by default; override it with `-username NAME`. Use `-login=false` to require an already-open shell.
 
@@ -30,7 +28,7 @@ If the streamer doesn't start within three seconds of launch, the CLI reports th
 ## Browser viewer
 
 ```sh
-./dso-mirror -port /dev/cu.usbmodem21201
+./result/bin/dso-mirror -port /dev/cu.usbmodem21201
 ```
 
 Open <http://127.0.0.1:37620/>. The browser waits for the next published frame via HTTP long polling and displays the newest available image. A request returns after 1.5 seconds if nothing changes. The latest image is also available immediately at `/frame.png` (HTTP 204 until the first frame).
@@ -50,7 +48,7 @@ curl -fsS http://127.0.0.1:37620/frame.png -o waveform.png
 Without the viewer running, capture one image directly to an existing directory and exit:
 
 ```sh
-./dso-mirror -port /dev/cu.usbmodem21201 -snapshot waveform.png
+./result/bin/dso-mirror -port /dev/cu.usbmodem21201 -snapshot waveform.png
 ```
 
 The snapshot is a lossless PNG. An existing file at the chosen path is replaced after the new image is encoded.
@@ -65,7 +63,7 @@ The snapshot is a lossless PNG. An existing file at the chosen path is replaced 
 To measure your setup, run with `-stats` for 30–60 seconds and press Ctrl+C. Keep the signal and display settings the same when comparing runs:
 
 ```sh
-./dso-mirror -port /dev/cu.usbmodem21201 -stats
+./result/bin/dso-mirror -port /dev/cu.usbmodem21201 -stats
 ```
 
 ## How it works
@@ -76,8 +74,10 @@ There are no scope-side files to install and no startup changes. The CLI request
 
 ## Verification
 
+`nix build` runs the host test suite. To run it directly while developing:
+
 ```sh
-nix develop path:. --command sh -c 'go generate ./... && go test -timeout 5s ./...'
+nix develop path:. --command sh -c 'cd packages/dso-mirror && go generate ./... && go test -timeout 5s ./...'
 ```
 
 The tests exercise the shell streamer against a simulated framebuffer and verify that the viewer serves the latest PNG. For the DSO2D15 hardware check, start with `-snapshot waveform.png -receiver-timeout 3`, compare the capture with the panel, and verify the shell returns after capture. For a live-view test, check that `/frame.png` updates when the display changes.
