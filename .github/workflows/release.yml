@@ -62,5 +62,4 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           cd dist
-          sha256sum dso-mirror-*.tar.gz > SHA256SUMS
-          gh release create --verify-tag --generate-notes -- "$GITHUB_REF_NAME" dso-mirror-*.tar.gz SHA256SUMS
+          gh release create --verify-tag --generate-notes -- "$GITHUB_REF_NAME" dso-mirror-*.tar.gz
