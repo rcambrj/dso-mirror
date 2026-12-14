@@ -19,6 +19,7 @@ You are permitted to execute as `root` on any hantek dso2000 series device
 ## Development tooling
 
 - Keep the package and its sources in `packages/dso-mirror/`. Blueprint's root `package.nix` aliases it as the default. `nix build` generates the embedded helper and runs the host tests.
+- Verify release packaging changes locally: lint `.github/workflows/release.yml` with `actionlint`, evaluate the matrix with `nix flake show --all-systems`, and build, archive, extract, and run `dso-mirror -list` for each target the local machine can run. Report which targets were only evaluated.
 - After changing `packages/dso-mirror/go.mod` or `go.sum`, or if Nix reports a Go vendor hash mismatch, verify `vendorHash` before finishing. Temporarily set it to `pkgs.lib.fakeHash` in `packages/dso-mirror/default.nix`, run `nix build .#dso-mirror`, then save the `got:` hash from Nix's mismatch output in `default.nix`. Rerun the build with the saved hash and require it to pass.
 - Add development tools to `devshell.nix` in the existing Numtide Blueprint flake. Run host tests with `nix develop path:. --command sh -c 'cd packages/dso-mirror && go generate ./... && go test -timeout 5s ./...'`.
 - Update `README.md` and this file alongside changes to CLI usage, verification, or scope constraints.

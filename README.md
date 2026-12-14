@@ -7,31 +7,27 @@
 > [!IMPORTANT]
 > This repository is entirely made up of LLM slop. I've not vetted the code.
 
-## Build and run
+## Getting started
+
+Download `dso-mirror-<system>.tar.gz` for your platform from [GitHub Releases](../../releases). 
 
 ```sh
-nix build
-./result/bin/dso-mirror -list
-./result/bin/dso-mirror -port /dev/cu.usbmodem21201 -snapshot waveform.png -receiver-timeout 3
+./dso-mirror -list
 ```
 
-`nix build` compiles the ARM helper and bundles it, the streamer script, and the browser viewer into `dso-mirror`. Both live viewing and snapshots use the embedded helper; no companion files are needed. The default package is also available as `.#dso-mirror`. Run it directly with `nix run . -- -list`.
+Choose the scope's port from the list (`/dev/cu.usbmodem…` on macOS or `/dev/ttyACM…` on Linux), then follow the [browser viewer](#browser-viewer) or [snapshot](#save-one-snapshot) instructions below. Close other serial tools before opening the port. At the scope's login prompt, the CLI sends `root` by default; override it with `-username NAME`. Use `-login=false` to require an already-open shell.
 
-Choose the scope's port (`/dev/cu.usbmodem…` on macOS, `/dev/ttyACM…` on Linux, or `COM…` on Windows). Close other serial tools before opening the port. At the scope's login prompt, the CLI sends `root` by default; override it with `-username NAME`. Use `-login=false` to require an already-open shell.
-
-Press Ctrl+C to stop the live viewer. If the colors are reversed compared with the scope, pass `-swap-rb=false`.
-
-Live capture delivers the first image, then delivers a new frame only when the pixels differ from the last delivered image. The scope acknowledges unchanged snapshots without compressing or sending an image. There is no fixed FPS cap.
-
-If the streamer doesn't start within three seconds of launch, the CLI reports the last console output as `console tail`. Include that text when reporting a startup failure. If the shell is waiting at a continuation prompt (`> `), return it to its main prompt or reboot the scope before retrying.
+If the colors are reversed compared with the scope, pass `-swap-rb=false`.
 
 ## Browser viewer
 
 ```sh
-./result/bin/dso-mirror -port /dev/cu.usbmodem21201
+./dso-mirror -port /dev/cu.usbmodem21201
 ```
 
 Open <http://127.0.0.1:37620/>. The browser waits for the next published frame via HTTP long polling and displays the newest available image. A request returns after 1.5 seconds if nothing changes. The latest image is also available immediately at `/frame.png` (HTTP 204 until the first frame).
+
+Press Ctrl+C to stop the live viewer.
 
 The viewer shows FPS and peak capture latency once a second. Peak latency is the highest USB request-to-PNG publish time among frames the viewer received in the preceding second (browser delivery and rendering are not considered).
 
@@ -48,7 +44,7 @@ curl -fsS http://127.0.0.1:37620/frame.png -o waveform.png
 Without the viewer running, capture one image directly to an existing directory and exit:
 
 ```sh
-./result/bin/dso-mirror -port /dev/cu.usbmodem21201 -snapshot waveform.png
+./dso-mirror -port /dev/cu.usbmodem21201 -snapshot waveform.png
 ```
 
 The snapshot is a lossless PNG. An existing file at the chosen path is replaced after the new image is encoded.
@@ -63,18 +59,33 @@ The snapshot is a lossless PNG. An existing file at the chosen path is replaced 
 To measure your setup, run with `-stats` for 30–60 seconds and press Ctrl+C. Keep the signal and display settings the same when comparing runs:
 
 ```sh
-./result/bin/dso-mirror -port /dev/cu.usbmodem21201 -stats
+./dso-mirror -port /dev/cu.usbmodem21201 -stats
 ```
 
 ## How it works
+
+Live capture delivers the first image, then delivers a new frame only when the pixels differ from the last delivered image. The scope acknowledges unchanged snapshots without compressing or sending an image. There is no fixed FPS cap.
+
+If the streamer doesn't start within three seconds of launch, the CLI reports the last console output as `console tail`. Include that text when reporting a startup failure. If the shell is waiting at a continuation prompt (`> `), return it to its main prompt or reboot the scope before retrying.
 
 The host verifies `uudecode -o -` with a small `begin-base64` payload, then uploads the embedded streamer and helper for the session using that format. The helper maps `/dev/fb0` once per session and encodes each requested frame as lossless RGB565 runs compressed with fixed-Huffman gzip, inspired by [dsomod's live-screen compression](https://github.com/smhgzll/hantek_dso2000_custom_firmware/blob/6974b9b/workspace/custom_fw/src/dsomod/web.c). The streamer checks for an 800 × 480 little-endian RGB565 display with 1600-byte rows and no panning. The helper bounds the wait for each request and writes frame markers and wrapped base64 directly to the USB console, with a deadline even if a write stalls. The shell removes the temporary helper when the streamer exits.
 
 There are no scope-side files to install and no startup changes. The CLI requests one frame at a time. If the CLI quits or stops responding, the streamer waits at most `-receiver-timeout` seconds (default `5`) for its next request. The same timeout caps a stalled frame transfer; raise it if your connection needs longer per frame. After interrupting capture, allow that timeout before reconnecting. In web mode the CLI is the receiver, so closing the browser tab does not stop capture. If the console remains stuck, reboot the scope. See [AGENTS.md](AGENTS.md) for the device rules.
 
+## Build from source
+
+From the repository root, run:
+
+```sh
+nix build
+./result/bin/dso-mirror -list
+```
+
+Use `./result/bin/dso-mirror` in place of `./dso-mirror` in the examples above. The build compiles and embeds the ARM helper and runs the host test suite.
+
 ## Verification
 
-`nix build` runs the host test suite. To run it directly while developing:
+To run the host test suite directly while developing:
 
 ```sh
 nix develop path:. --command sh -c 'cd packages/dso-mirror && go generate ./... && go test -timeout 5s ./...'
