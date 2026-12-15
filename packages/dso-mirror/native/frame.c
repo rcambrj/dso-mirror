@@ -301,31 +301,105 @@ static unsigned remaining(unsigned end, unsigned now)
     return delta < 0x80000000u ? delta : 0;
 }
 
+static int send_keys(unsigned code, unsigned count, unsigned end)
+{
+#ifdef __arm__
+    /* Target Linux evdev ABI: two 32-bit timeval fields, then type/code/value. */
+    struct input_event { long sec, usec; u16 type, code; int value; };
+    _Static_assert(sizeof(struct input_event) == 16, "ARM evdev event size");
+    enum { ev_key = 1, tap_ms = 10 };
+    int rotary = code >= 37;
+    static struct input_event events[2]; /* Second event stays zero: SYN_REPORT. */
+    events[0].type = ev_key;
+    events[0].code = code;
+    static struct input_event detent[3] = { {0, 0, ev_key, 0, 1}, {0, 0, ev_key, 0, 0}, {0} };
+    detent[0].code = detent[1].code = code;
+    const long delay[2] = {0, tap_ms * 1000000};
+    /* Keep the original request's alarm armed across open, writes and ack. */
+    if (remaining(end, now_ms()) <= (rotary ? count - 1 : 2 * count - 1) * tap_ms) return 1;
+    long fd = call(5, (long)"/dev/input/event0", 1 | 04000, 0, 0, 0, 0); /* O_WRONLY | O_NONBLOCK */
+    if (fd < 0) return 1;
+    int error = 0;
+    while (count--) {
+        if (rotary) {
+            /* Separate reports can move the firmware's menu twice per detent. */
+            if (remaining(end, now_ms()) <= count * tap_ms ||
+                call(4, fd, (long)detent, sizeof detent, 0, 0, 0) != (long)sizeof detent ||
+                (count && call(162, (long)delay, 0, 0, 0, 0, 0) < 0)) { error = 1; break; }
+            continue;
+        }
+        if (remaining(end, now_ms()) <= (2 * count + 1) * tap_ms) { error = 1; break; }
+        events[0].value = 1;
+        long pressed = call(4, fd, (long)events, sizeof events, 0, 0, 0);
+        if (pressed != (long)sizeof events) error = 1;
+        if (!error && call(162, (long)delay, 0, 0, 0, 0, 0) < 0) error = 1; /* nanosleep */
+        /* Even a short press write may have delivered the key-down event. */
+        if (pressed > 0) {
+            events[0].value = 0;
+            if (call(4, fd, (long)events, sizeof events, 0, 0, 0) != (long)sizeof events) error = 1;
+        }
+        if (error || (count && call(162, (long)delay, 0, 0, 0, 0, 0) < 0)) { error = 1; break; }
+    }
+    call(6, fd, 0, 0, 0, 0, 0);
+    return error;
+#else
+    /* Host builds exercise the protocol without touching a local keyboard. */
+    (void)code; (void)count; (void)end;
+    return 1;
+#endif
+}
+
+static int key_request(char *args, unsigned end)
+{
+    char *sep = args;
+    while (*sep && *sep != ' ') sep++;
+    if (!*sep) return 1;
+    *sep++ = 0;
+    unsigned code, count;
+    /* Button codes cannot repeat; 37..52 are the encoder directions. */
+    return parse_number(args, 52, &code) || !code || (code > 33 && code < 37) ||
+           parse_number(sep, code < 37 ? 1 : 12, &count) || !count || send_keys(code, count, end);
+}
+
 static int await_request(const char *tag, unsigned seq, unsigned ms)
 {
     char line[84], input[84];
     unsigned n = 0, end = now_ms() + ms;
     line[n++] = '#'; line[n++] = ' ';
     for (unsigned i = 0; tag[i]; i++) line[n++] = tag[i];
-    static const char next[] = " NEXT ";
+    line[n++] = ' ';
+    unsigned prefix = n;
+    static const char next[] = "NEXT ";
     for (unsigned i = 0; i < sizeof next - 1; i++) line[n++] = next[i];
     n += decimal(line + n, seq);
-    line[n++] = '\n';
-    /* A valid reply fits in one read. Bound excess input to the end of its
-       line and leave later requests alone. The console is in canonical mode. */
-    unsigned i = 0;
-    int valid = 1;
+    unsigned used = 0;
+    int invalid = 0;
     for (;;) {
         unsigned left = remaining(end, now_ms());
         if (!left) return 0;
-        int result = read_request_bytes(input, valid && i < n ? n - i : 1, left);
+        /* Don't read past NEXT, even if a pipe delivered multiple lines. */
+        char c;
+        int result = read_request_bytes(&c, 1, left);
         if (result <= 0) return result;
-        for (int j = 0; j < result; j++) {
-            char c = input[j];
-            if (c == '\n') return valid && i == n - 1 ? 1 : -1;
-            if (i >= n - 1 || c != line[i]) valid = 0;
-            else i++;
+        if (c != '\n') {
+            if (!c || used == sizeof input - 1) invalid = 1;
+            if (used < sizeof input - 1) input[used++] = c;
+            continue;
         }
+        unsigned i = 0;
+        while (i < used && i < n && input[i] == line[i]) i++;
+        if (!invalid && i == n && used == n) return 1;
+        if (i != prefix || used < prefix + 3) return -1;
+        char *key = input + prefix;
+        if (key[0] != 'K' || key[1] != 'E' || key[2] != 'Y' ||
+            (used > prefix + 3 && key[3] != ' ')) return -1;
+        input[used] = 0;
+        int error = invalid || used == prefix + 3 || key_request(key + 4, end);
+        u8 ack[128];
+        unsigned len = error ? format_marker(ack, tag, " KEY ERROR\n", 11) :
+                               format_marker(ack, tag, " KEY OK\n", 8);
+        if (send_all(ack + 1, len - 1)) return -1;
+        used = invalid = 0;
     }
 }
 

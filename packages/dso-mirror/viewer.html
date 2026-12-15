@@ -2,25 +2,308 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Hantek DSO2000 live screen</title>
+<title>Hantek DSO2000</title>
 <style>
-  body { margin: 1rem auto; padding: 0 1rem; max-width: 800px; color: #eee; background: #17191c; font: 1rem system-ui; }
-  img { display: block; width: 100%; height: auto; background: black; }
-  img[hidden] { display: none; }
-  .metrics { display: grid; grid-template-columns: minmax(0, 1fr) max-content max-content; gap: 1rem; }
-  .metrics span { white-space: nowrap; }
-  #status { overflow: hidden; text-overflow: ellipsis; }
+  * { box-sizing: border-box; }
+  body { container-type: inline-size; margin: 0 auto; padding: 1rem; max-width: 1400px; color: #eee; background: #17191c; font: 1rem system-ui; }
+  h1, main { max-width: 800px; margin-inline: auto; }
+  h1 { margin-block: 0 .75rem; font-size: 1.35rem; }
+  .bench { display: grid; grid-template-columns: minmax(0, 1fr); gap: .75rem; align-items: center; padding: .75rem; color-scheme: light; color: #202526; background: #dadbd5; border: 1px solid #aeb1aa; border-radius: .65rem; }
+  .screen-row { display: grid; grid-template-columns: minmax(0, 1fr) 2.75rem; gap: .35rem; margin-block: 1.75rem; }
+  .display { aspect-ratio: 5 / 3; background: #000; box-shadow: 0 0 0 2px #4a514b; border-radius: 2px; overflow: hidden; }
+  #screen { display: block; width: 100%; height: auto; }
+  #screen[hidden] { display: none; }
+  .metrics { display: flex; flex-wrap: wrap; gap: .25rem 1rem; align-items: baseline; margin: .5rem 0 0; font-size: .875rem; }
+  .metrics span:not(#status) { white-space: nowrap; }
+  #status { flex: 1 1 9rem; }
   .metrics output { display: inline-block; width: 5ch; text-align: right; font-variant-numeric: tabular-nums; }
+
+  .front-panel { --step-width: 1.4rem; --step-gap: .15rem; --channel-offset: calc((var(--step-width) + var(--step-gap)) / 2); }
+  .softkeys { position: relative; }
+  /* The 480px framebuffer has a center row at y=240 and a row pitch of 83px. */
+  .softkeys .key { position: absolute; inset-inline: 0; top: calc(50% + (100% * 83 / 480) * var(--step)); translate: 0 -50%; height: min(2rem, 15%); min-height: 0; padding-block: 0; }
+  .controls { display: grid; gap: .65rem; }
+  .key { padding: .25rem .1rem; min-width: 0; min-height: 2rem; border: 1px solid #757b74; border-bottom-width: 3px; border-radius: .35rem; background: #f7f7f2; color: #202526; cursor: pointer; font: 700 .7rem/1.15 system-ui; text-transform: uppercase; }
+  .key.round { border-radius: 1rem; }
+  .key.run { grid-area: run; align-self: center; }
+  .ch1 { --rim: #ac851c; }
+  .ch2 { --rim: #388644; }
+  .key.ch1 { background: #ffdf57; }
+  .key.ch2, .key.auto { background: #81da91; }
+  .key.math { background: #d3a6ef; }
+  .key.wave { background: #87c6ff; }
+  .key.single { background: #ffb268; }
+  @media (hover: hover) { .key:hover { border-color: #303630; } }
+  .key:active { transform: translateY(1px); border-bottom-color: #4a514b; filter: brightness(.91); }
+  .key:focus-visible, .knob:focus-visible { outline: 2px solid #145594; outline-offset: 2px; }
+  .top-keys { display: grid; grid-template-columns: .9fr repeat(4, minmax(0, 1fr)) .95fr; grid-template-areas: 'multi save measure acquire auto run' 'multi utility cursor display single run'; gap: .3rem; }
+  .top-keys > .knob, .top-keys > .knob-unit { grid-area: multi; align-self: center; }
+  .shortcuts { grid-area: shortcuts; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .3rem; }
+  .sections { display: grid; grid-template-areas: 'shortcuts shortcuts trigger' 'vertical horizontal trigger'; grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr)); grid-template-rows: min-content 1fr; gap: .4rem; }
+  .vertical { grid-area: vertical; }
+  .horizontal { grid-area: horizontal; }
+  .group { display: grid; align-content: space-between; gap: .4rem; min-width: 0; padding: .4rem; border: 1px solid #aeb1aa; border-radius: .4rem; }
+  .group h3 { margin: 0; text-align: center; font-size: .7rem; text-transform: uppercase; }
+  .group > .key { min-height: 1.8rem; }
+  .pair, .channels { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .3rem; }
+  .channels { position: relative; }
+  .channels .key { justify-self: center; width: min(100%, 3.5rem); }
+  .channels .ch1 { translate: calc(-1 * var(--channel-offset)) 0; }
+  .channels .ch2 { translate: var(--channel-offset) 0; }
+  .channels .math { position: absolute; inset-block: 0; inset-inline-start: 50%; translate: -50% 0; }
+  .trigger-bank { grid-area: trigger; display: grid; grid-template-rows: auto 1fr; gap: .4rem; }
+  .knob-unit { display: grid; grid-template-columns: var(--dial-slot, 3.1rem) var(--step-width); gap: var(--step-gap); justify-content: center; align-items: start; }
+  .knob-unit.ch2 { grid-template-columns: var(--step-width) var(--dial-slot, 3.1rem); }
+  .knob-unit.ch2 .knob { grid-area: 1 / 2; }
+  .knob-unit.ch2 .knob-steps { grid-area: 1 / 1; }
+  .knob-steps { display: grid; gap: .125rem; }
+  .knob-steps .key { min-height: 1.2rem; padding: 0; font-size: .75rem; line-height: 1; }
+  .knob { display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; align-content: start; gap: .2rem; min-width: 0; padding: 0; border: 0; background: none; color: #202526; cursor: grab; touch-action: none; user-select: none; font: 700 .64rem/1.1 system-ui; text-transform: uppercase; }
+  .knob.dragging { cursor: grabbing; }
+  .dial { display: grid; place-items: center; width: 2.6rem; aspect-ratio: 1; border-radius: 50%; border: .2rem solid var(--rim, #656c65); background: #323735; }
+  .knob.large .dial { width: 2.9rem; }
+  .dial::before { content: ''; width: 100%; height: 100%; border-radius: inherit; background: linear-gradient(#f7f7f2, #f7f7f2) center 3px / 3px 8px no-repeat; }
+  .knob[data-push] .dial { box-shadow: inset 0 0 0 4px #454c46; }
+  .knob[data-push]:active:not(.dragging) .dial { transform: scale(.92); }
+  @media (hover: hover) { .knob:hover .dial { background: #414944; } }
+  /* Switch only when the full stacked width, control column, and gap all fit. */
+  @container (min-width: calc(800px + 27rem + .75rem)) {
+    h1, main { max-width: none; }
+    .bench { grid-template-columns: minmax(0, 1fr) 27rem; }
+  }
+  @media (max-width: 30rem) {
+    body { padding: .6rem; }
+    .bench { padding: .65rem; }
+    .front-panel { --step-width: 1.15rem; --dial-slot: 2.25rem; }
+    .dial { width: 2rem; }
+    .knob.large .dial { width: 2.2rem; }
+    .knob { font-size: .55rem; }
+    .channels .key { width: min(100%, 2.2rem); font-size: .6rem; }
+    .top-keys { grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-areas: 'multi multi run run' 'save measure acquire auto' 'utility cursor display single'; }
+    .sections { grid-template-columns: minmax(0, 1.65fr) repeat(2, minmax(0, 1fr)); }
+    .group { padding: .25rem; }
+    .group h3, .shortcuts .key { font-size: .625rem; }
+    .shortcuts .key { overflow-wrap: anywhere; }
+  }
 </style>
-<h1>Hantek DSO2000 live screen</h1>
+<body>
+<h1>Hantek DSO2000</h1>
+<main>
+<div class="bench">
+<section aria-label="Live framebuffer">
+<div class="screen-row">
+  <div class="display"><img id="screen" width="800" height="480" alt="Oscilloscope display" hidden></div>
+  <div class="softkeys" role="group" aria-label="Screen menu keys">
+    <button class="key round" type="button" style="--step: -3" aria-label="F0: Menu on/off">F0</button>
+    <button class="key round" type="button" style="--step: -2">F1</button>
+    <button class="key round" type="button" style="--step: -1">F2</button>
+    <button class="key round" type="button" style="--step: 0">F3</button>
+    <button class="key round" type="button" style="--step: 1">F4</button>
+    <button class="key round" type="button" style="--step: 2">F5</button>
+    <button class="key round" type="button" style="--step: 3" aria-label="F6: Mode">F6</button>
+  </div>
+</div>
+</section>
+<section class="front-panel" aria-label="Oscilloscope controls">
+    <div class="controls">
+      <div class="top-keys" role="group" aria-label="Acquisition and settings">
+        <button class="knob" type="button" data-push aria-label="Menu knob"><span class="dial" aria-hidden="true"></span>Menu</button>
+        <button class="key" type="button" style="grid-area: save">Save/<wbr>Recall</button>
+        <button class="key" type="button" style="grid-area: measure">Measure</button>
+        <button class="key" type="button" style="grid-area: acquire">Acquire</button>
+        <button class="key auto" type="button" style="grid-area: auto">Auto Set</button>
+        <button class="key" type="button" style="grid-area: utility">Utility</button>
+        <button class="key" type="button" style="grid-area: cursor">Cursor</button>
+        <button class="key" type="button" style="grid-area: display">Display</button>
+        <button class="key single" type="button" style="grid-area: single">Single Seq</button>
+        <button class="key run" type="button">Run/<wbr>Stop</button>
+      </div>
+      <div class="sections">
+        <div class="shortcuts" role="group" aria-label="Shortcuts">
+          <button class="key round" type="button">Default Setup</button>
+          <button class="key round" type="button">Help</button>
+          <button class="key round" type="button">Save to USB</button>
+          <button class="key round" type="button">Decode</button>
+        </div>
+        <section class="group vertical">
+          <h3>Vertical</h3>
+          <div class="pair">
+            <button class="knob ch1" type="button" data-push aria-label="CH1 position knob"><span class="dial" aria-hidden="true"></span>Position</button>
+            <button class="knob ch2" type="button" data-push aria-label="CH2 position knob"><span class="dial" aria-hidden="true"></span>Position</button>
+          </div>
+          <div class="channels">
+            <button class="key ch1" type="button">CH1 Menu</button>
+            <button class="key math" type="button">Math Menu</button>
+            <button class="key ch2" type="button">CH2 Menu</button>
+          </div>
+          <div class="pair">
+            <div class="knob large ch1" role="group" tabindex="0" aria-label="CH1 volts per division knob"><span class="dial" aria-hidden="true"></span>Volts/Div</div>
+            <div class="knob large ch2" role="group" tabindex="0" aria-label="CH2 volts per division knob"><span class="dial" aria-hidden="true"></span>Volts/Div</div>
+          </div>
+        </section>
+        <section class="group horizontal">
+          <h3>Horizontal</h3>
+          <button class="knob" type="button" data-push aria-label="Horizontal position knob"><span class="dial" aria-hidden="true"></span>Position</button>
+          <button class="key" type="button">Horiz Menu</button>
+          <div class="knob large" role="group" tabindex="0" aria-label="Timebase seconds per division knob"><span class="dial" aria-hidden="true"></span>Sec/Div</div>
+        </section>
+        <div class="trigger-bank">
+          <section class="group">
+            <h3>Trigger</h3>
+            <button class="knob" type="button" data-push aria-label="Trigger level knob"><span class="dial" aria-hidden="true"></span>Level</button>
+            <button class="key" type="button">Trig Menu</button>
+            <button class="key" type="button">Force Trig</button>
+          </section>
+          <section class="group">
+            <h3>Generator</h3>
+            <button class="key wave" type="button">Wave Gen</button>
+            <button class="key round" type="button">Burst</button>
+          </section>
+        </div>
+      </div>
+    </div>
+</section>
+</div>
 <p class="metrics">
   <span id="status" role="status">Waiting for the first frame…</span>
   <span>FPS <output id="fps" aria-live="off">—</output></span>
   <span title="Maximum USB request-to-PNG publish time for frames received in the last second">Max latency <output id="latency" aria-live="off">—</output> ms</span>
 </p>
-<img id="screen" width="800" height="480" alt="Oscilloscope display" hidden>
 <noscript>Enable JavaScript to view live frames, or open <a href="frame.png">the latest image</a>.</noscript>
+<p id="control-status" role="status" hidden></p>
+</main>
 <script>
+  const controlEnabled = document.body.hasAttribute('data-control');
+  const controlStatus = document.querySelector('#control-status');
+  const inputQueue = [];
+  let sending = false;
+  async function sendInput(code, count = 1) {
+    if (!controlEnabled) return;
+    const tail = inputQueue.at(-1);
+    if (code >= 37 && tail?.code === code && tail.count + count <= 12) {
+      tail.count += count;
+    } else if (inputQueue.length < 8) {
+      inputQueue.push({ code, count });
+    } else {
+      controlStatus.hidden = false;
+      controlStatus.textContent = 'Front-panel input queue is full.';
+      return;
+    }
+    if (sending) return;
+    sending = true;
+    while (inputQueue.length) {
+      const input = inputQueue.shift();
+      try {
+        const response = await fetch(`panel/key?code=${input.code}&count=${input.count}`, {
+          method: 'POST', headers: { 'X-DSO-Control': '1' },
+        });
+        if (!response.ok) throw new Error((await response.text()).trim());
+        if (!inputQueue.length) controlStatus.hidden = true;
+      } catch (error) {
+        inputQueue.length = 0;
+        controlStatus.textContent = `Front-panel input failed: ${error.message}`;
+        controlStatus.hidden = false;
+      }
+    }
+    sending = false;
+  }
+
+  // Firmware 3.0.1(250418.00) raw evdev codes, in panel DOM order.
+  const keyCodes = {
+    '.softkeys .key': [1, 2, 3, 4, 5, 6, 7],
+    '.top-keys .key': [9, 18, 10, 19, 14, 24, 11, 20, 21],
+    '.shortcuts .key': [28, 26, 27, 13],
+    '.sections .group .key:not(.step-key)': [15, 17, 16, 12, 8, 22, 23, 25],
+  };
+  for (const [selector, codes] of Object.entries(keyCodes)) {
+    document.querySelectorAll(selector).forEach((key, index) => {
+      key.addEventListener('click', () => sendInput(codes[index]));
+    });
+  }
+  const knobCodes = [ [45, 33], [37, 29], [39, 30], [47], [49], [41, 31], [51], [43, 32] ];
+  document.querySelectorAll('.knob').forEach((knob, index) => {
+    const [clockwise, push] = knobCodes[index];
+    const dial = knob.querySelector('.dial');
+    let drag;
+    let dragged = false;
+    const turn = steps => {
+      if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        dial.animate([{ rotate: `${Math.sign(steps) * 15}deg` }, { rotate: '0deg' }], 120);
+      }
+      const code = steps > 0 ? clockwise : clockwise + 1;
+      for (let count = Math.min(Math.abs(steps), 24); count > 0; count -= 12) {
+        sendInput(code, Math.min(count, 12));
+      }
+    };
+
+    const unit = document.createElement('div');
+    unit.className = 'knob-unit';
+    if (knob.classList.contains('ch2')) unit.classList.add('ch2');
+    knob.before(unit);
+    const buttons = document.createElement('div');
+    buttons.className = 'knob-steps';
+    for (const [direction, glyph, step] of [['up', '▲', 1], ['down', '▼', -1]]) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'key step-key';
+      button.textContent = glyph;
+      button.setAttribute('aria-label', `${knob.getAttribute('aria-label')}: step ${direction}`);
+      button.addEventListener('click', () => turn(step));
+      buttons.append(button);
+    }
+    unit.append(knob, buttons);
+
+    knob.setAttribute('aria-keyshortcuts', 'ArrowUp ArrowDown ArrowLeft ArrowRight');
+    knob.title = 'Drag, scroll, or use arrow keys to turn' + (knob.hasAttribute('data-push') ? '; click to push' : '');
+    knob.addEventListener('keydown', event => {
+      const step = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[event.key];
+      if (step !== 1 && step !== -1) return;
+      event.preventDefault();
+      turn(step);
+    });
+    knob.addEventListener('wheel', event => {
+      if (event.ctrlKey || !event.deltaY) return;
+      event.preventDefault();
+      turn(-Math.sign(event.deltaY));
+    }, { passive: false });
+
+    knob.addEventListener('pointerdown', event => {
+      if (drag || event.button !== 0) return;
+      dragged = false;
+      drag = { id: event.pointerId, x: event.clientX, y: event.clientY, axis: '', steps: 0 };
+      knob.setPointerCapture(event.pointerId);
+    });
+    knob.addEventListener('pointermove', event => {
+      if (drag?.id !== event.pointerId) return;
+      const x = event.clientX - drag.x;
+      const y = drag.y - event.clientY;
+      if (!drag.axis) {
+        if (Math.max(Math.abs(x), Math.abs(y)) < 8) return;
+        drag.axis = Math.abs(x) >= Math.abs(y) ? 'x' : 'y';
+        dragged = true;
+        knob.classList.add('dragging');
+      }
+      const steps = Math.trunc((drag.axis === 'x' ? x : y) / 8);
+      if (steps !== drag.steps) turn(steps - drag.steps);
+      drag.steps = steps;
+    });
+    knob.addEventListener('lostpointercapture', event => {
+      if (drag?.id !== event.pointerId) return;
+      drag = undefined;
+      knob.classList.remove('dragging');
+    });
+
+    if (knob.hasAttribute('data-push')) {
+      knob.addEventListener('click', event => {
+        if (dragged && event.detail) return;
+        sendInput(push);
+        if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+          dial.animate([{ transform: 'scale(.92)' }, { transform: 'scale(1)' }], 100);
+        }
+      });
+    }
+  });
+
   const screenImage = document.querySelector('#screen');
   const statusText = document.querySelector('#status');
   const fpsText = document.querySelector('#fps');
@@ -89,4 +372,5 @@
   setInterval(refreshMetrics, windowMs);
   poll();
 </script>
+</body>
 </html>

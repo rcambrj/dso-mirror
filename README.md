@@ -1,4 +1,4 @@
-# Hantek DSO2000 USB screen capture
+# Hantek DSO2000 mirror
 
 `dso-mirror` mirrors the front-panel display of a Hantek DSO2000 series oscilloscope in a browser and can save a single PNG on demand. It requires that the oscilloscope be modded with [the USB console mod exposing a shell over CDC-ACM](https://drive.google.com/drive/folders/17_FjyXQ8vsaD5K8ToU_6ASipgmaCOvNJ). Unlike using [the SCPI interface](https://www.hantek.com/uploadpic/hantek/files/20211231/DSO2000%20Series%C2%A0SCPI%C2%A0Programmers%C2%A0Manual.pdf), this approach doesn't lock the knobs and buttons. It takes over the CDC-ACM console to send image data, so this console can't be used for something else at the same time.
 
@@ -31,7 +31,9 @@ Press Ctrl+C to stop the live viewer.
 
 The viewer shows FPS and peak capture latency once a second. Peak latency is the highest USB request-to-PNG publish time among frames the viewer received in the preceding second (browser delivery and rendering are not considered).
 
-Use `-listen 127.0.0.1:8080` to choose another port. The viewer uses plain HTTP without authentication; keep it on loopback unless you intend to share the scope display on a trusted network.
+The DSO2000 front panel sits beside the live screen on desktop and below it on narrow displays. Front-panel control is enabled by default for the loopback viewer. Open the exact URL printed by the CLI, or pass `-control=false` for read-only viewing. Use the up/down buttons for one step at a time, or drag, scroll, or use the arrow keys to turn a knob. Click a knob with a recessed center to push it.
+
+Use `-listen 127.0.0.1:8080` to choose another port. The viewer uses plain HTTP without authentication; keep it on loopback unless you intend to share the scope display on a trusted network. Non-loopback viewers are read-only.
 
 ## Save one snapshot
 

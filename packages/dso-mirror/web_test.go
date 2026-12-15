@@ -23,7 +23,7 @@ func TestViewerServesLatestFrame(t *testing.T) {
 		h.ServeHTTP(res, req)
 		return res
 	}
-	if res := get("/", ""); res.Code != http.StatusOK || !strings.Contains(res.Body.String(), "Hantek DSO2000 live screen") {
+	if res := get("/", ""); res.Code != http.StatusOK || !strings.Contains(res.Body.String(), "<title>Hantek DSO2000</title>") {
 		t.Fatalf("viewer page: status %d", res.Code)
 	}
 	if res := get("/frame.png", ""); res.Code != http.StatusNoContent || res.Header().Get("X-Capture-State") != "capturing" {

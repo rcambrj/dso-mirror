@@ -23,13 +23,66 @@ var viewerHTML string
 const frameWait = 1500 * time.Millisecond
 
 type viewer struct {
-	mu      sync.Mutex
-	image   []byte
-	etag    string
-	seq     int
-	latency time.Duration
-	state   string
-	changed chan struct{}
+	keys        chan panelRequest
+	controlHost string
+	mu          sync.Mutex
+	image       []byte
+	etag        string
+	seq         int
+	latency     time.Duration
+	state       string
+	changed     chan struct{}
+}
+
+type panelRequest struct {
+	ctx         context.Context
+	code, count int
+	result      chan bool
+}
+
+func loopbackAddress(address string) bool {
+	host, _, err := net.SplitHostPort(address)
+	return err == nil && (host == "localhost" || net.ParseIP(host).IsLoopback())
+}
+
+func (v *viewer) servePanelKey(w http.ResponseWriter, r *http.Request) {
+	if r.Host != v.controlHost || r.Header.Get("X-DSO-Control") != "1" ||
+		(r.Header.Get("Origin") != "" && r.Header.Get("Origin") != "http://"+v.controlHost) {
+		http.Error(w, "front-panel control requires a local viewer request", http.StatusForbidden)
+		return
+	}
+	code, ce := strconv.Atoi(r.URL.Query().Get("code"))
+	count, ne := strconv.Atoi(r.URL.Query().Get("count"))
+	if ce != nil || ne != nil || code < 1 || code > 52 || (code >= 34 && code <= 36) || count < 1 || count > 12 || (code <= 33 && count != 1) {
+		http.Error(w, "invalid front-panel input", http.StatusBadRequest)
+		return
+	}
+	v.mu.Lock()
+	ready := v.seq > 0 && v.state == "capturing"
+	v.mu.Unlock()
+	if !ready {
+		http.Error(w, "scope capture is not ready", http.StatusServiceUnavailable)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+	defer cancel()
+	key := panelRequest{ctx: ctx, code: code, count: count, result: make(chan bool, 1)}
+	select {
+	case v.keys <- key:
+	default:
+		http.Error(w, "front-panel queue is full", http.StatusTooManyRequests)
+		return
+	}
+	select {
+	case ok := <-key.result:
+		if !ok {
+			http.Error(w, "scope could not write the input", http.StatusBadGateway)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	case <-ctx.Done():
+		http.Error(w, "scope did not acknowledge the input", http.StatusGatewayTimeout)
+	}
 }
 
 func (v *viewer) publish(seq int, raw []byte, swap bool, requestedAt time.Time) error {
@@ -109,20 +162,27 @@ func (v *viewer) handler() http.Handler {
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-store")
-		http.ServeContent(w, r, "", time.Time{}, strings.NewReader(viewerHTML))
+		page := viewerHTML
+		if v.keys != nil {
+			page = strings.Replace(page, "<body>", `<body data-control>`, 1)
+		}
+		http.ServeContent(w, r, "", time.Time{}, strings.NewReader(page))
 	})
 	mux.HandleFunc("GET /frame.png", v.serveFrame)
+	if v.keys != nil {
+		mux.HandleFunc("POST /panel/key", v.servePanelKey)
+	}
 	return mux
 }
 
-func serveViewer(ctx context.Context, address string, swap bool, capture func(context.Context, frameOutput) error) error {
+func serveViewer(ctx context.Context, address string, swap bool, keys chan panelRequest, capture func(context.Context, frameOutput) error) error {
 	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		return fmt.Errorf("listen for web viewer: %w", err)
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	v := &viewer{state: "capturing"}
+	v := &viewer{state: "capturing", keys: keys, controlHost: listener.Addr().String()}
 	server := &http.Server{
 		Handler:           v.handler(),
 		ReadHeaderTimeout: 5 * time.Second,

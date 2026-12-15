@@ -61,6 +61,7 @@ func run(ctx context.Context, args []string) error {
 	stats := fs.Bool("stats", false, "report startup and capture timings and serial bytes")
 	snapshot := fs.String("snapshot", "", "save one PNG to this path and exit")
 	listen := fs.String("listen", "127.0.0.1:37620", "HTTP listen address for the live viewer")
+	control := fs.Bool("control", true, "enable front-panel control for loopback live viewing; use -control=false for read-only mode")
 	swap := fs.Bool("swap-rb", true, "swap framebuffer red and blue to match the panel")
 	login := fs.Bool("login", true, "log in automatically if the scope requests a username")
 	username := fs.String("username", "root", "username for the passwordless scope console")
@@ -86,6 +87,18 @@ func run(ctx context.Context, args []string) error {
 	if *snapshot == "" && *listen == "" {
 		return errors.New("-listen must be a host:port address")
 	}
+	controlAvailable := *snapshot == "" && loopbackAddress(*listen)
+	if *control && !controlAvailable {
+		var explicit bool
+		fs.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "control" })
+		if explicit {
+			return errors.New("-control requires a loopback -listen address and live viewer mode")
+		}
+	}
+	var keys chan panelRequest
+	if *control && controlAvailable {
+		keys = make(chan panelRequest, 8)
+	}
 	if err := validateNativeHelper(nativeHelper); err != nil {
 		return fmt.Errorf("invalid embedded frame-arm (run go generate and rebuild): %w", err)
 	}
@@ -100,11 +113,11 @@ func run(ctx context.Context, args []string) error {
 	}
 
 	if *snapshot == "" {
-		return serveViewer(ctx, *listen, *swap, func(ctx context.Context, publish frameOutput) error {
-			return capture(ctx, *portName, user, false, *receiverTimeout, *stats, publish)
+		return serveViewer(ctx, *listen, *swap, keys, func(ctx context.Context, publish frameOutput) error {
+			return capture(ctx, *portName, user, false, *receiverTimeout, *stats, keys, publish)
 		})
 	}
-	return capture(ctx, *portName, user, true, *receiverTimeout, *stats, func(_ int, raw []byte, _ time.Time) error {
+	return capture(ctx, *portName, user, true, *receiverTimeout, *stats, nil, func(_ int, raw []byte, _ time.Time) error {
 		if err := savePNG(*snapshot, raw, *swap); err != nil {
 			return err
 		}
@@ -113,7 +126,7 @@ func run(ctx context.Context, args []string) error {
 	})
 }
 
-func capture(ctx context.Context, portName, user string, snapshot bool, receiverTimeout int, stats bool, publish frameOutput) error {
+func capture(ctx context.Context, portName, user string, snapshot bool, receiverTimeout int, stats bool, keys <-chan panelRequest, publish frameOutput) error {
 	openStart := time.Now()
 	port, err := serial.Open(portName, &serial.Mode{BaudRate: 115200})
 	if err != nil {
@@ -166,6 +179,17 @@ func capture(ctx context.Context, portName, user string, snapshot bool, receiver
 		cancelStartup()
 	}, func(n int) error {
 		resetReadDeadline()
+		select {
+		case key := <-keys:
+			if key.ctx.Err() == nil {
+				accepted, err := sendPanelKey(port, reader, tag, key.code, key.count)
+				key.result <- accepted && err == nil
+				if err != nil {
+					return fmt.Errorf("send front-panel key: %w", err)
+				}
+			}
+		default:
+		}
 		return requestFrame(source.ctx, port, tag, n)
 	}, publish, timing)
 	elapsed := time.Since(start)
@@ -179,6 +203,24 @@ func capture(ctx context.Context, portName, user string, snapshot bool, receiver
 		timing.report(n)
 	}
 	return err
+}
+
+func sendPanelKey(w io.Writer, reader *bufio.Reader, tag string, code, count int) (bool, error) {
+	if err := writeConsole(w, fmt.Sprintf("# %s KEY %d %d", tag, code, count)); err != nil {
+		return false, err
+	}
+	for {
+		line, err := reader.ReadSlice('\n')
+		if err != nil {
+			return false, err
+		}
+		switch strings.TrimRight(string(line), "\r\n") {
+		case tag + " KEY OK":
+			return true, nil
+		case tag + " KEY ERROR":
+			return false, nil
+		}
+	}
 }
 
 func requestFrame(ctx context.Context, w io.Writer, tag string, n int) error {
